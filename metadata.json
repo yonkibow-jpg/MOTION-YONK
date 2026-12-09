@@ -1,0 +1,8 @@
+{
+  "name": "Remix MotionKu",
+  "description": "Studio cerita AI pribadi untuk mengubah ide atau naskah menjadi narrated video dan storyboard multi-adegan yang konsisten.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
