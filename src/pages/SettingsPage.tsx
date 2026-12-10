@@ -29,6 +29,7 @@ import {
   getAiStatus,
   getErrorDetail,
   testAiConnections,
+  transcribeAudioForCaptions,
 } from "../lib/ai";
 import {
   BackupInspection,
@@ -66,7 +67,7 @@ export function SettingsPage() {
   const [testError, setTestError] = useState("");
   const [testResult, setTestResult] = useState<ConnectionTestResult | null>(null);
 
-  type MiniStepStatus = "idle" | "running" | "ok" | "error";
+  type MiniStepStatus = "idle" | "running" | "ok" | "error" | "skipped";
   const [systemTesting, setSystemTesting] = useState(false);
   const [systemTestState, setSystemTestState] = useState<{
     text: {
@@ -88,6 +89,16 @@ export function SettingsPage() {
       detail?: string;
       audioUrl?: string;
       durationSec?: number;
+    };
+    transcribe: {
+      status: MiniStepStatus;
+      message: string;
+      detail?: string;
+      rawText?: string;
+      modelUsed?: string;
+      routeUsed?: string;
+      apiVersionUsed?: string;
+      durationMs?: number;
     };
   } | null>(null);
 
@@ -250,6 +261,7 @@ export function SettingsPage() {
       text: { status: "running", message: "Menguji JSON teks terstruktur..." },
       image: { status: "idle", message: "Menunggu giliran..." },
       tts: { status: "idle", message: "Menunggu giliran..." },
+      transcribe: { status: "idle", message: "Menunggu hasil audio TTS..." },
     });
 
     try {
@@ -356,11 +368,15 @@ export function SettingsPage() {
       }
 
       // (c) 1 short TTS call with audio playback
+      let ttsWavBlob: Blob | null = null;
+      let ttsDurationSec = 1;
       try {
         const { wavBlob, durationSec } = await generateTts({
           text: "Tes suara MotionKu",
           voiceName: "Kore",
         });
+        ttsWavBlob = wavBlob;
+        ttsDurationSec = durationSec;
         const audioUrl = URL.createObjectURL(wavBlob);
         setSystemTestState((prev) =>
           prev
@@ -371,6 +387,10 @@ export function SettingsPage() {
                   message: `Berhasil membuat audio TTS (${durationSec.toFixed(1)} detik).`,
                   audioUrl,
                   durationSec,
+                },
+                transcribe: {
+                  status: "running",
+                  message: "Mentranskripsikan audio hasil TTS...",
                 },
               }
             : prev
@@ -385,9 +405,58 @@ export function SettingsPage() {
                   message: err instanceof Error ? err.message : "Tes TTS gagal.",
                   detail: getErrorDetail(err),
                 },
+                transcribe: {
+                  status: "skipped",
+                  message:
+                    "Dilewati: langkah 3 (TTS) gagal sehingga tidak ada audio untuk ditranskripsi.",
+                },
               }
             : prev
         );
+      }
+
+      // (d) Transcribe the TTS audio generated in step (c)
+      if (ttsWavBlob) {
+        const tStart = performance.now();
+        try {
+          const tr = await transcribeAudioForCaptions({
+            audioBlob: ttsWavBlob,
+            durationSec: ttsDurationSec,
+            language: "Bahasa Indonesia",
+          });
+          const durationMs = Math.round(performance.now() - tStart);
+          setSystemTestState((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  transcribe: {
+                    status: "ok",
+                    message: `Berhasil mentranskripsikan audio TTS (${tr.segments.length} segmen, timing ${tr.timingMode}).`,
+                    rawText: tr.rawText,
+                    modelUsed: tr.modelUsed,
+                    routeUsed: tr.routeUsed,
+                    apiVersionUsed: tr.apiVersionUsed,
+                    durationMs,
+                  },
+                }
+              : prev
+          );
+        } catch (err) {
+          const durationMs = Math.round(performance.now() - tStart);
+          setSystemTestState((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  transcribe: {
+                    status: "error",
+                    message: err instanceof Error ? err.message : "Tes transkripsi gagal.",
+                    detail: getErrorDetail(err),
+                    durationMs,
+                  },
+                }
+              : prev
+          );
+        }
       }
     } finally {
       setSystemTesting(false);
@@ -1053,6 +1122,88 @@ export function SettingsPage() {
                     <summary className="cursor-pointer select-none">Detail teknis</summary>
                     <pre className="mt-1 whitespace-pre-wrap font-mono text-[11px] bg-black/30 rounded p-2 overflow-x-auto">
                       {systemTestState.tts.detail}
+                    </pre>
+                  </details>
+                )}
+              </div>
+
+              {/* Step (d): Transcription from step (c) TTS audio */}
+              <div
+                className={`rounded-lg border p-3 space-y-1.5 ${
+                  systemTestState.transcribe.status === "ok"
+                    ? "bg-emerald-500/8 border-emerald-500/30"
+                    : systemTestState.transcribe.status === "error"
+                    ? "bg-rose-500/8 border-rose-500/30"
+                    : "bg-[#11141B] border-white/8"
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-semibold text-zinc-100">
+                    4. Transkripsi audio hasil TTS
+                  </span>
+                  <div className="flex items-center gap-2">
+                    {systemTestState.transcribe.status === "skipped" && (
+                      <span className="text-[11px] font-medium text-amber-300">
+                        Dilewati
+                      </span>
+                    )}
+                    {systemTestState.transcribe.status === "running" ? (
+                      <Loader2 className="w-4 h-4 animate-spin text-blue-400 shrink-0" />
+                    ) : systemTestState.transcribe.status === "ok" ? (
+                      <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+                    ) : systemTestState.transcribe.status === "error" ? (
+                      <XCircle className="w-4 h-4 text-rose-400 shrink-0" />
+                    ) : (
+                      <MinusCircle className="w-4 h-4 text-zinc-500 shrink-0" />
+                    )}
+                  </div>
+                </div>
+                {(systemTestState.transcribe.modelUsed ||
+                  systemTestState.transcribe.routeUsed ||
+                  systemTestState.transcribe.apiVersionUsed ||
+                  typeof systemTestState.transcribe.durationMs === "number") && (
+                  <div className="font-mono text-[11px] text-zinc-400 flex flex-wrap items-center gap-x-2.5 gap-y-0.5">
+                    {systemTestState.transcribe.modelUsed && (
+                      <span>model: {systemTestState.transcribe.modelUsed}</span>
+                    )}
+                    {systemTestState.transcribe.routeUsed && (
+                      <span className="text-amber-300">
+                        jalur: {systemTestState.transcribe.routeUsed}
+                      </span>
+                    )}
+                    {systemTestState.transcribe.apiVersionUsed && (
+                      <span className="text-zinc-300">
+                        apiVersion: {systemTestState.transcribe.apiVersionUsed}
+                      </span>
+                    )}
+                    {typeof systemTestState.transcribe.durationMs === "number" && (
+                      <span>durasi: {systemTestState.transcribe.durationMs} ms</span>
+                    )}
+                  </div>
+                )}
+                <p
+                  className={
+                    systemTestState.transcribe.status === "ok"
+                      ? "text-emerald-300"
+                      : systemTestState.transcribe.status === "error"
+                      ? "text-rose-300"
+                      : systemTestState.transcribe.status === "skipped"
+                      ? "text-amber-200"
+                      : "text-zinc-400"
+                  }
+                >
+                  {systemTestState.transcribe.message}
+                </p>
+                {systemTestState.transcribe.rawText && (
+                  <div className="rounded bg-[#090B0F] border border-white/8 px-2.5 py-2 text-zinc-200">
+                    Hasil teks: &ldquo;{systemTestState.transcribe.rawText}&rdquo;
+                  </div>
+                )}
+                {systemTestState.transcribe.detail && (
+                  <details className="text-rose-200/80">
+                    <summary className="cursor-pointer select-none">Detail teknis</summary>
+                    <pre className="mt-1 whitespace-pre-wrap font-mono text-[11px] bg-black/30 rounded p-2 overflow-x-auto">
+                      {systemTestState.transcribe.detail}
                     </pre>
                   </details>
                 )}

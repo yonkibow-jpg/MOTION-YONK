@@ -147,11 +147,15 @@ function isUnsupportedGenerateContentError(err: unknown): boolean {
 async function executeWithApiVersionRetry<T>(
   model: string,
   apiKey: string,
-  fn: (ai: GoogleGenAI, apiVersion: GeminiApiVersion) => Promise<T>
+  fn: (ai: GoogleGenAI, apiVersion: GeminiApiVersion) => Promise<T>,
+  req?: Request
 ): Promise<{ data: T; apiVersionUsed: GeminiApiVersion }> {
   const primaryVersion = modelApiVersionCache.get(model) ?? DEFAULT_GEMINI_API_VERSION;
   try {
-    const data = await fn(createClient(apiKey, primaryVersion), primaryVersion);
+    const data = await withNetworkRetry(
+      () => fn(createClient(apiKey, primaryVersion), primaryVersion),
+      req
+    );
     modelApiVersionCache.set(model, primaryVersion);
     return { data, apiVersionUsed: primaryVersion };
   } catch (err) {
@@ -159,7 +163,10 @@ async function executeWithApiVersionRetry<T>(
       throw err;
     }
     const alternateVersion: GeminiApiVersion = primaryVersion === "v1beta" ? "v1" : "v1beta";
-    const data = await fn(createClient(apiKey, alternateVersion), alternateVersion);
+    const data = await withNetworkRetry(
+      () => fn(createClient(apiKey, alternateVersion), alternateVersion),
+      req
+    );
     modelApiVersionCache.set(model, alternateVersion);
     return { data, apiVersionUsed: alternateVersion };
   }
@@ -181,6 +188,100 @@ function sleepWithAbort(ms: number, req?: Request): Promise<void> {
     };
     req?.once("close", onClose);
   });
+}
+
+const NO_API_KEY_MESSAGE =
+  "Kunci API Gemini belum dikonfigurasi. Atur GEMINI_API_KEY di Secrets atau isi key cadangan di Pengaturan.";
+
+const NETWORK_ERROR_MESSAGE =
+  "Tidak bisa menjangkau layanan AI (jaringan putus atau layanan sedang bermasalah). Coba lagi sebentar lagi.";
+
+class MissingApiKeyError extends Error {
+  status = 401;
+  code = "NO_API_KEY";
+  constructor() {
+    super(NO_API_KEY_MESSAGE);
+    this.name = "MissingApiKeyError";
+  }
+}
+
+function isClientAbortError(err: unknown): boolean {
+  return err instanceof Error && err.message === "Permintaan dibatalkan oleh klien.";
+}
+
+function isNetworkError(err: unknown): boolean {
+  if (isClientAbortError(err)) return false;
+
+  const visited = new Set<unknown>();
+  const queue: unknown[] = [err];
+
+  while (queue.length > 0) {
+    const cur = queue.shift();
+    if (!cur || visited.has(cur)) continue;
+    visited.add(cur);
+
+    if (typeof cur === "string") {
+      if (/\bfetch failed\b|ECONNRESET|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|UND_ERR_/i.test(cur)) {
+        return true;
+      }
+      continue;
+    }
+
+    if (typeof cur !== "object") continue;
+    const obj = cur as Record<string, unknown>;
+
+    const name = typeof obj.name === "string" ? obj.name : "";
+    if (name === "AbortError" || name === "TimeoutError") {
+      return true;
+    }
+
+    const code = typeof obj.code === "string" ? obj.code.toUpperCase() : "";
+    const errno = typeof obj.errno === "string" ? obj.errno.toUpperCase() : "";
+    for (const c of [code, errno]) {
+      if (
+        c === "ECONNRESET" ||
+        c === "ETIMEDOUT" ||
+        c === "ENOTFOUND" ||
+        c === "EAI_AGAIN" ||
+        c === "ECONNREFUSED" ||
+        c === "EPIPE" ||
+        c.startsWith("UND_ERR_")
+      ) {
+        return true;
+      }
+    }
+
+    const msg = typeof obj.message === "string" ? obj.message : "";
+    if (
+      /\bfetch failed\b|ECONNRESET|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|UND_ERR_|socket hang up|network timeout|connect ETIMEDOUT/i.test(
+        msg
+      )
+    ) {
+      return true;
+    }
+
+    if (obj.cause) queue.push(obj.cause);
+    if (obj.error) queue.push(obj.error);
+  }
+
+  return false;
+}
+
+async function withNetworkRetry<T>(fn: () => Promise<T>, req?: Request): Promise<T> {
+  const retryDelays = [2000, 5000];
+  let lastErr: unknown;
+  for (let attempt = 0; attempt <= retryDelays.length; attempt++) {
+    try {
+      return await fn();
+    } catch (err) {
+      lastErr = err;
+      if (!isNetworkError(err) || attempt >= retryDelays.length) {
+        throw err;
+      }
+      await sleepWithAbort(retryDelays[attempt], req);
+    }
+  }
+  throw lastErr;
 }
 
 class ContentBlockedError extends Error {
@@ -261,7 +362,9 @@ function extractStructuredErrorInfo(err: unknown): {
 }
 
 function extractStatusCode(err: unknown): number {
+  if (err instanceof MissingApiKeyError) return 401;
   if (err instanceof ContentBlockedError) return 422;
+  if (isNetworkError(err)) return 503;
   const structured = extractStructuredErrorInfo(err);
   if (structured.status !== null) return structured.status;
   if (structured.blockReason) return 422;
@@ -308,6 +411,22 @@ function formatErrorMessage(
   err: unknown,
   category?: "text" | "image" | "tts" | "video" | "transcribe" | "agent"
 ): { message: string; status: number; code: string } {
+  if (err instanceof MissingApiKeyError) {
+    return {
+      status: 401,
+      code: "NO_API_KEY",
+      message: NO_API_KEY_MESSAGE,
+    };
+  }
+
+  if (isNetworkError(err)) {
+    return {
+      status: 503,
+      code: "NETWORK_ERROR",
+      message: NETWORK_ERROR_MESSAGE,
+    };
+  }
+
   const structured = extractStructuredErrorInfo(err);
   const status = extractStatusCode(err);
   const raw = err instanceof Error ? err.message : String(err ?? "Terjadi kesalahan");
@@ -400,10 +519,11 @@ function formatErrorMessage(
     }
   }
 
+  const sanitizedMessage = /\bfetch failed\b/i.test(raw) ? NETWORK_ERROR_MESSAGE : raw;
   return {
     status,
-    code: "AI_ERROR",
-    message: raw || "Permintaan ke Gemini gagal diproses.",
+    code: /\bfetch failed\b/i.test(raw) ? "NETWORK_ERROR" : "AI_ERROR",
+    message: sanitizedMessage || "Permintaan ke Gemini gagal diproses.",
   };
 }
 
@@ -454,18 +574,14 @@ async function withKeyFallback<T>(
 ): Promise<T> {
   const keys = resolveApiKeys(req);
   if (!keys) {
-    const err = new Error(
-      "Kunci API Gemini belum dikonfigurasi. Atur GEMINI_API_KEY di environment AI Studio atau masukkan key cadangan di halaman Pengaturan."
-    ) as Error & { status?: number };
-    err.status = 401;
-    throw err;
+    throw new MissingApiKeyError();
   }
 
   try {
     return await fn(keys.primary);
   } catch (err) {
     const code = extractStatusCode(err);
-    if (keys.backup && (code === 401 || code === 403 || code === 429)) {
+    if (keys.backup && !isNetworkError(err) && (code === 401 || code === 403 || code === 429)) {
       return await fn(keys.backup);
     }
     throw err;
@@ -920,12 +1036,16 @@ async function runTextWithRetriesAndFallback(params: {
   req?: Request;
 }) {
   const callSingleModel = async (model: string) =>
-    executeWithApiVersionRetry(model, params.apiKey, async (ai) =>
-      ai.models.generateContent({
-        model,
-        contents: params.prompt,
-        config: params.config,
-      })
+    executeWithApiVersionRetry(
+      model,
+      params.apiKey,
+      async (ai) =>
+        ai.models.generateContent({
+          model,
+          contents: params.prompt,
+          config: params.config,
+        }),
+      params.req
     );
 
   // Retry primary model on 503 with 2s, 5s, 10s delays
@@ -946,6 +1066,10 @@ async function runTextWithRetriesAndFallback(params: {
       };
     } catch (err) {
       lastErr = err;
+      if (isNetworkError(err)) {
+        // Network retries (2s, 5s) already ran inside executeWithApiVersionRetry
+        throw err;
+      }
       const status = extractStatusCode(err);
       if (status !== 503) {
         // Never fall back to another model on 429 or other non-503 errors
@@ -974,6 +1098,9 @@ async function runTextWithRetriesAndFallback(params: {
       };
     } catch (err) {
       lastErr = err;
+      if (isNetworkError(err)) {
+        throw err;
+      }
       const status = extractStatusCode(err);
       if (status === 429) {
         // Never continue model fallback on 429 quota exhaustion
@@ -1525,9 +1652,13 @@ app.post("/api/ai/video", async (req: Request, res: Response) => {
         };
       }
       if (videoPart?.uri) {
-        const fetched = await fetch(videoPart.uri, {
-          headers: { "x-goog-api-key": apiKey },
-        });
+        const fetched = await withNetworkRetry(
+          () =>
+            fetch(videoPart.uri!, {
+              headers: { "x-goog-api-key": apiKey },
+            }),
+          req
+        );
         if (!fetched.ok) {
           throw new Error(`Gagal mengunduh hasil video (${fetched.status}).`);
         }
@@ -1547,10 +1678,12 @@ app.post("/api/ai/video", async (req: Request, res: Response) => {
   } catch (err) {
     const formatted = formatErrorMessage(err, "video");
     const unavailable =
-      formatted.status === 404 ||
-      formatted.status === 403 ||
-      formatted.code === "MODEL_UNAVAILABLE" ||
-      formatted.code === "AUTH_ERROR";
+      formatted.code !== "NO_API_KEY" &&
+      formatted.code !== "NETWORK_ERROR" &&
+      (formatted.status === 404 ||
+        formatted.status === 403 ||
+        formatted.code === "MODEL_UNAVAILABLE" ||
+        formatted.code === "AUTH_ERROR");
 
     res.status(formatted.status).json({
       error: unavailable
@@ -1780,9 +1913,19 @@ app.post("/api/ai/fetch-url", async (req: Request, res: Response) => {
       });
       return;
     }
+    if (isNetworkError(err)) {
+      res.status(503).json({
+        error: NETWORK_ERROR_MESSAGE,
+        code: "NETWORK_ERROR",
+      });
+      return;
+    }
     const status = typeof anyErr?.status === "number" ? anyErr.status : 500;
+    const rawMsg = anyErr?.message || "";
     res.status(status).json({
-      error: anyErr?.message || "Gagal mengambil aset dari URL.",
+      error: /\bfetch failed\b/i.test(rawMsg)
+        ? NETWORK_ERROR_MESSAGE
+        : rawMsg || "Gagal mengambil aset dari URL.",
       code: anyErr?.code || "FETCH_ERROR",
     });
   } finally {
@@ -1794,9 +1937,8 @@ app.post("/api/ai/test", async (req: Request, res: Response) => {
   const keys = resolveApiKeys(req);
   if (!keys) {
     res.status(401).json({
-      error:
-        "Kunci API Gemini belum dikonfigurasi. Atur GEMINI_API_KEY di Secrets atau isi key cadangan di Pengaturan.",
-      code: "AUTH_ERROR",
+      error: NO_API_KEY_MESSAGE,
+      code: "NO_API_KEY",
     });
     return;
   }

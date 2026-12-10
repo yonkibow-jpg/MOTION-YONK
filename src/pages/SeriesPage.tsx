@@ -488,8 +488,23 @@ ${state.scriptText.slice(0, 28000)}`;
         }>;
       }
 
+      const systemInstruction = `Anda adalah penulis skenario serial profesional, perancang karakter, sekaligus pengarah sinematografi.
+
+ATURAN ANALISIS NASKAH & BUKU KARAKTER:
+1. Analisis naskah secara menyeluruh menjadi struktur episode -> adegan (scenes) -> shot.
+2. Buat buku karakter yang detail dan konsisten (usia, wajah, rambut, pakaian lengkap, warna ciri khas, sifat suara, serta pilihan suara TTS dari daftar) agar tampilan dan suara setiap karakter konsisten di semua episode dan shot.
+3. Buat daftar lokasi utama dengan deskripsi visual arsitektur, properti, dan pencahayaan yang konsisten.
+
+ATURAN PERENCANAAN SHOT PER EPISODE:
+1. Setiap shot berdurasi maksimal 8 detik (durationSec <= 8).
+2. ATURAN DIALOG KETAT: Maksimal 10 kata per shot. Jika kalimat dialog lebih panjang dari 10 kata, pecah kalimat tersebut secara berurutan ke shot berikutnya dengan pembicara (speaker) yang sama.
+3. JANGAN MENGUBAH ISI DIALOG PENGGUNA: pertahankan kalimat, pilihan kata, dan makna dialog asli dari naskah pengguna apa adanya.
+4. Sertakan sudut kamera (cameraAngle) yang sinematik serta deskripsi visual shot (visualDescription) yang menjaga kesinambungan visual (posisi karakter, ekspresi, pakaian, pencahayaan, latar) dengan shot sebelumnya dalam adegan yang sama.
+5. Keluaran WAJIB HANYA JSON yang valid sesuai skema tanpa teks tambahan di luar JSON.`;
+
       const result = await generateJsonText<Partial<RawAnalysis>>({
         prompt,
+        systemInstruction,
         responseSchema: schema,
         requiredKeys: ["characters", "episodes"],
         onFallbackModelUsed: ({ modelUsed }) => {
