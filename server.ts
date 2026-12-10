@@ -49,6 +49,13 @@ function safeCompareStrings(a: string, b: string): boolean {
 }
 
 app.use("/api/ai", (req: Request, res: Response, next: NextFunction) => {
+  res.locals.clientGone = false;
+  res.once("close", () => {
+    if (!res.writableEnded) {
+      res.locals.clientGone = true;
+    }
+  });
+
   const normalizedPath = req.path.replace(/\/+$/, "") || "/";
   if (normalizedPath === "/status") {
     next();
@@ -144,49 +151,74 @@ function isUnsupportedGenerateContentError(err: unknown): boolean {
   );
 }
 
-async function executeWithApiVersionRetry<T>(
+export function isClientGone(res?: Response | null): boolean {
+  return Boolean(res?.locals?.clientGone);
+}
+
+export class ClientAbortedError extends Error {
+  status = 499;
+  code = "CLIENT_ABORTED";
+  constructor() {
+    super("Permintaan dibatalkan oleh klien.");
+    this.name = "ClientAbortedError";
+  }
+}
+
+export async function executeWithApiVersionRetry<T>(
   model: string,
   apiKey: string,
   fn: (ai: GoogleGenAI, apiVersion: GeminiApiVersion) => Promise<T>,
-  req?: Request
+  res?: Response
 ): Promise<{ data: T; apiVersionUsed: GeminiApiVersion }> {
+  if (isClientGone(res)) {
+    throw new ClientAbortedError();
+  }
   const primaryVersion = modelApiVersionCache.get(model) ?? DEFAULT_GEMINI_API_VERSION;
   try {
     const data = await withNetworkRetry(
       () => fn(createClient(apiKey, primaryVersion), primaryVersion),
-      req
+      res
     );
     modelApiVersionCache.set(model, primaryVersion);
     return { data, apiVersionUsed: primaryVersion };
   } catch (err) {
+    if (isClientAbortError(err) || isClientGone(res)) {
+      throw isClientAbortError(err) ? err : new ClientAbortedError();
+    }
     if (!isApiVersionMismatchError(err)) {
       throw err;
     }
     const alternateVersion: GeminiApiVersion = primaryVersion === "v1beta" ? "v1" : "v1beta";
     const data = await withNetworkRetry(
       () => fn(createClient(apiKey, alternateVersion), alternateVersion),
-      req
+      res
     );
     modelApiVersionCache.set(model, alternateVersion);
     return { data, apiVersionUsed: alternateVersion };
   }
 }
 
-function sleepWithAbort(ms: number, req?: Request): Promise<void> {
+export function sleepWithAbort(ms: number, res?: Response): Promise<void> {
   return new Promise((resolve, reject) => {
-    if (req?.destroyed) {
-      reject(new Error("Permintaan dibatalkan oleh klien."));
+    if (isClientGone(res)) {
+      reject(new ClientAbortedError());
       return;
     }
-    const timer = setTimeout(() => {
-      req?.off("close", onClose);
+
+    let timer: ReturnType<typeof setTimeout>;
+    const onClose = () => {
+      if (res && !res.writableEnded) {
+        clearTimeout(timer);
+        reject(new ClientAbortedError());
+      }
+    };
+
+    timer = setTimeout(() => {
+      res?.off("close", onClose);
       resolve();
     }, ms);
-    const onClose = () => {
-      clearTimeout(timer);
-      reject(new Error("Permintaan dibatalkan oleh klien."));
-    };
-    req?.once("close", onClose);
+
+    res?.once("close", onClose);
   });
 }
 
@@ -205,8 +237,11 @@ class MissingApiKeyError extends Error {
   }
 }
 
-function isClientAbortError(err: unknown): boolean {
-  return err instanceof Error && err.message === "Permintaan dibatalkan oleh klien.";
+export function isClientAbortError(err: unknown): boolean {
+  return (
+    err instanceof ClientAbortedError ||
+    (err instanceof Error && err.message === "Permintaan dibatalkan oleh klien.")
+  );
 }
 
 function isNetworkError(err: unknown): boolean {
@@ -267,18 +302,27 @@ function isNetworkError(err: unknown): boolean {
   return false;
 }
 
-async function withNetworkRetry<T>(fn: () => Promise<T>, req?: Request): Promise<T> {
-  const retryDelays = [2000, 5000];
+export async function withNetworkRetry<T>(
+  fn: () => Promise<T>,
+  res?: Response,
+  retryDelays = [2000, 5000]
+): Promise<T> {
   let lastErr: unknown;
   for (let attempt = 0; attempt <= retryDelays.length; attempt++) {
+    if (isClientGone(res)) {
+      throw new ClientAbortedError();
+    }
     try {
       return await fn();
     } catch (err) {
       lastErr = err;
+      if (isClientAbortError(err) || isClientGone(res)) {
+        throw isClientAbortError(err) ? err : new ClientAbortedError();
+      }
       if (!isNetworkError(err) || attempt >= retryDelays.length) {
         throw err;
       }
-      await sleepWithAbort(retryDelays[attempt], req);
+      await sleepWithAbort(retryDelays[attempt], res);
     }
   }
   throw lastErr;
@@ -365,9 +409,6 @@ function extractStatusCode(err: unknown): number {
   if (err instanceof MissingApiKeyError) return 401;
   if (err instanceof ContentBlockedError) return 422;
   if (isNetworkError(err)) return 503;
-  const structured = extractStructuredErrorInfo(err);
-  if (structured.status !== null) return structured.status;
-  if (structured.blockReason) return 422;
 
   const msg =
     err instanceof Error
@@ -375,6 +416,14 @@ function extractStatusCode(err: unknown): number {
       : err && typeof err === "object"
       ? String((err as Record<string, unknown>).message ?? "")
       : String(err ?? "");
+
+  if (/\b(API_KEY_INVALID)\b|API key not valid/i.test(msg)) {
+    return 401;
+  }
+
+  const structured = extractStructuredErrorInfo(err);
+  if (structured.status !== null) return structured.status;
+  if (structured.blockReason) return 422;
 
   if (/\b(RESOURCE_EXHAUSTED|TOO_MANY_REQUESTS)\b/i.test(msg) || /\bstatus\s*[:=]?\s*429\b/i.test(msg) || /\bHTTP\s*429\b/i.test(msg)) {
     return 429;
@@ -466,9 +515,15 @@ function formatErrorMessage(
     };
   }
 
-  if (status === 401 || status === 403 || structured.grpcStatus === "PERMISSION_DENIED" || structured.grpcStatus === "UNAUTHENTICATED") {
+  if (
+    status === 401 ||
+    status === 403 ||
+    structured.grpcStatus === "PERMISSION_DENIED" ||
+    structured.grpcStatus === "UNAUTHENTICATED" ||
+    /\b(API_KEY_INVALID)\b|API key not valid/i.test(raw)
+  ) {
     return {
-      status,
+      status: status === 403 ? 403 : 401,
       code: "AUTH_ERROR",
       message:
         "Kunci API Gemini tidak valid atau tidak memiliki izin untuk model ini. Periksa Secrets AI Studio atau key cadangan di Pengaturan.",
@@ -580,6 +635,9 @@ async function withKeyFallback<T>(
   try {
     return await fn(keys.primary);
   } catch (err) {
+    if (isClientAbortError(err)) {
+      throw err;
+    }
     const code = extractStatusCode(err);
     if (keys.backup && !isNetworkError(err) && (code === 401 || code === 403 || code === 429)) {
       return await fn(keys.backup);
@@ -799,7 +857,8 @@ async function generateTtsWithFormatFallback(
   model: string,
   text: string,
   voiceName: string,
-  stylePrompt?: string
+  stylePrompt?: string,
+  res?: Response
 ) {
   const partPayload: Record<string, unknown> = { text: text.trim() };
   if (stylePrompt && stylePrompt.trim()) {
@@ -827,6 +886,9 @@ async function generateTtsWithFormatFallback(
         // Format terbaru Gemini 3.8 TTS: speechConfig.voiceConfig.voice
         return await callWithVoiceConfig({ voice: voiceName });
       } catch (err) {
+        if (isClientAbortError(err) || isClientGone(res)) {
+          throw isClientAbortError(err) ? err : new ClientAbortedError();
+        }
         const code = extractStatusCode(err);
         if (code === 400 || code === 500) {
           // Cadangan sekali saja dengan format lama prebuiltVoiceConfig
@@ -836,7 +898,8 @@ async function generateTtsWithFormatFallback(
         }
         throw err;
       }
-    }
+    },
+    res
   );
 
   assertNotBlocked(response as never);
@@ -1028,31 +1091,46 @@ class EmptyModelOutputError extends Error {
   }
 }
 
-async function runTextWithRetriesAndFallback(params: {
+export interface TextModelCallResult {
+  text?: string;
+  promptFeedback?: { blockReason?: string; blockReasonMessage?: string };
+  candidates?: Array<{ finishReason?: string }>;
+}
+
+export async function runTextWithRetriesAndFallback(params: {
   apiKey: string;
   requestedModel: string;
   prompt: string;
   config: Record<string, unknown>;
-  req?: Request;
+  res?: Response;
+  retryDelaysMs?: number[];
+  mockCall?: (model: string, apiVersion: GeminiApiVersion) => Promise<TextModelCallResult>;
 }) {
   const callSingleModel = async (model: string) =>
-    executeWithApiVersionRetry(
+    executeWithApiVersionRetry<TextModelCallResult>(
       model,
       params.apiKey,
-      async (ai) =>
-        ai.models.generateContent({
+      async (ai, apiVersion) => {
+        if (params.mockCall) {
+          return params.mockCall(model, apiVersion);
+        }
+        return ai.models.generateContent({
           model,
           contents: params.prompt,
           config: params.config,
-        }),
-      params.req
+        });
+      },
+      params.res
     );
 
   // Retry primary model on 503 with 2s, 5s, 10s delays
-  const retryDelays = [2000, 5000, 10000];
+  const retryDelays = params.retryDelaysMs ?? [2000, 5000, 10000];
   let lastErr: unknown = null;
 
   for (let attempt = 0; attempt <= retryDelays.length; attempt++) {
+    if (isClientGone(params.res)) {
+      throw new ClientAbortedError();
+    }
     try {
       const { data: response, apiVersionUsed } = await callSingleModel(
         params.requestedModel
@@ -1066,6 +1144,9 @@ async function runTextWithRetriesAndFallback(params: {
       };
     } catch (err) {
       lastErr = err;
+      if (isClientAbortError(err) || isClientGone(params.res)) {
+        throw isClientAbortError(err) ? err : new ClientAbortedError();
+      }
       if (isNetworkError(err)) {
         // Network retries (2s, 5s) already ran inside executeWithApiVersionRetry
         throw err;
@@ -1076,7 +1157,7 @@ async function runTextWithRetriesAndFallback(params: {
         throw err;
       }
       if (attempt < retryDelays.length) {
-        await sleepWithAbort(retryDelays[attempt], params.req);
+        await sleepWithAbort(retryDelays[attempt], params.res);
       }
     }
   }
@@ -1087,6 +1168,9 @@ async function runTextWithRetriesAndFallback(params: {
     .filter((id) => id !== params.requestedModel);
 
   for (const fallbackModel of fallbackModels) {
+    if (isClientGone(params.res)) {
+      throw new ClientAbortedError();
+    }
     try {
       const { data: response, apiVersionUsed } = await callSingleModel(fallbackModel);
       return {
@@ -1098,6 +1182,9 @@ async function runTextWithRetriesAndFallback(params: {
       };
     } catch (err) {
       lastErr = err;
+      if (isClientAbortError(err) || isClientGone(params.res)) {
+        throw isClientAbortError(err) ? err : new ClientAbortedError();
+      }
       if (isNetworkError(err)) {
         throw err;
       }
@@ -1121,6 +1208,7 @@ async function runTranscriptionWithFallback(params: {
   mimeType: string;
   totalDur: number;
   language?: string;
+  res?: Response;
 }) {
   const audioPart = {
     inlineData: {
@@ -1157,13 +1245,17 @@ async function runTranscriptionWithFallback(params: {
                 mode: AudioTranscriptionConfigMode.VERBATIM,
               },
             },
-          })
+          }),
+        params.res
       );
       apiVersionUsed = resOfficial.apiVersionUsed;
       assertNotBlocked(resOfficial.data as never);
       rawTextFromOfficial = (resOfficial.data.text ?? "").trim();
       officialWords = extractOfficialWords(resOfficial.data);
     } catch (err) {
+      if (isClientAbortError(err) || isClientGone(params.res)) {
+        throw isClientAbortError(err) ? err : new ClientAbortedError();
+      }
       const code = extractStatusCode(err);
       if (isUnsupportedGenerateContentError(err)) {
         throw err;
@@ -1201,7 +1293,8 @@ Pastikan semua segmen berurutan, tidak tumpang tindih, dan berada di antara 0 da
           contents: {
             parts: [audioPart, { text: promptText }],
           },
-        })
+        }),
+      params.res
     );
     apiVersionUsed = resPrompt.apiVersionUsed;
     assertNotBlocked(resPrompt.data as never);
@@ -1253,6 +1346,9 @@ Pastikan semua segmen berurutan, tidak tumpang tindih, dan berada di antara 0 da
       apiVersionUsed,
     };
   } catch (err) {
+    if (isClientAbortError(err) || isClientGone(params.res)) {
+      throw isClientAbortError(err) ? err : new ClientAbortedError();
+    }
     if (!isUnsupportedGenerateContentError(err)) {
       throw err;
     }
@@ -1293,7 +1389,8 @@ Bagi transkripsi menjadi segmen caption berurutan (3–6 kata per segmen) dalam 
               required: ["segments"],
             },
           },
-        })
+        }),
+      params.res
     );
 
     assertNotBlocked(fallbackResp as never);
@@ -1391,7 +1488,7 @@ app.post("/api/ai/text", async (req: Request, res: Response) => {
         requestedModel,
         prompt,
         config,
-        req,
+        res,
       });
 
       const response = execResult.response;
@@ -1447,8 +1544,12 @@ app.post("/api/ai/text", async (req: Request, res: Response) => {
       };
     });
 
+    if (isClientGone(res) || res.writableEnded) return;
     res.json(result);
   } catch (err) {
+    if (isClientAbortError(err) || isClientGone(res) || res.writableEnded) {
+      return;
+    }
     if (err instanceof EmptyModelOutputError) {
       res.status(502).json({
         error: err.message,
@@ -1513,7 +1614,8 @@ app.post("/api/ai/image", async (req: Request, res: Response) => {
                 aspectRatio: aspectRatio || "16:9",
               },
             },
-          })
+          }),
+        res
       );
 
       assertNotBlocked(response as never);
@@ -1533,8 +1635,12 @@ app.post("/api/ai/image", async (req: Request, res: Response) => {
       throw new Error("Model tidak mengembalikan data gambar. Coba sesuaikan deskripsi prompt.");
     });
 
+    if (isClientGone(res) || res.writableEnded) return;
     res.json(result);
   } catch (err) {
+    if (isClientAbortError(err) || isClientGone(res) || res.writableEnded) {
+      return;
+    }
     const formatted = formatErrorMessage(err, "image");
     res.status(formatted.status).json({ error: formatted.message, code: formatted.code });
   }
@@ -1560,12 +1666,17 @@ app.post("/api/ai/tts", async (req: Request, res: Response) => {
         chosenTtsModel,
         text,
         voiceName || "Kore",
-        stylePrompt
+        stylePrompt,
+        res
       )
     );
 
+    if (isClientGone(res) || res.writableEnded) return;
     res.json(result);
   } catch (err) {
+    if (isClientAbortError(err) || isClientGone(res) || res.writableEnded) {
+      return;
+    }
     const formatted = formatErrorMessage(err, "tts");
     res.status(formatted.status).json({ error: formatted.message, code: formatted.code });
   }
@@ -1635,11 +1746,12 @@ app.post("/api/ai/video", async (req: Request, res: Response) => {
             pollCount < 30
           ) {
             pollCount += 1;
-            await new Promise((r) => setTimeout(r, 4000));
+            await sleepWithAbort(4000, res);
             interaction = await ai.interactions.get(interaction.id);
           }
           return interaction;
-        }
+        },
+        res
       );
 
       const videoPart = finalInteraction.output_video;
@@ -1657,7 +1769,7 @@ app.post("/api/ai/video", async (req: Request, res: Response) => {
             fetch(videoPart.uri!, {
               headers: { "x-goog-api-key": apiKey },
             }),
-          req
+          res
         );
         if (!fetched.ok) {
           throw new Error(`Gagal mengunduh hasil video (${fetched.status}).`);
@@ -1674,8 +1786,12 @@ app.post("/api/ai/video", async (req: Request, res: Response) => {
       throw new Error("Model video tidak mengembalikan output video.");
     });
 
+    if (isClientGone(res) || res.writableEnded) return;
     res.json(result);
   } catch (err) {
+    if (isClientAbortError(err) || isClientGone(res) || res.writableEnded) {
+      return;
+    }
     const formatted = formatErrorMessage(err, "video");
     const unavailable =
       formatted.code !== "NO_API_KEY" &&
@@ -1718,11 +1834,16 @@ app.post("/api/ai/transcribe", async (req: Request, res: Response) => {
         mimeType: mimeType || "audio/wav",
         totalDur,
         language,
+        res,
       })
     );
 
+    if (isClientGone(res) || res.writableEnded) return;
     res.json(result);
   } catch (err) {
+    if (isClientAbortError(err) || isClientGone(res) || res.writableEnded) {
+      return;
+    }
     const formatted = formatErrorMessage(err, "transcribe");
     res.status(formatted.status).json({ error: formatted.message, code: formatted.code });
   }
@@ -1759,7 +1880,8 @@ app.post("/api/ai/agent", async (req: Request, res: Response) => {
             model: chosenTextModel,
             contents: contents as never,
             config,
-          })
+          }),
+        res
       );
 
       assertNotBlocked(response as never);
@@ -1771,8 +1893,12 @@ app.post("/api/ai/agent", async (req: Request, res: Response) => {
       };
     });
 
+    if (isClientGone(res) || res.writableEnded) return;
     res.json(result);
   } catch (err) {
+    if (isClientAbortError(err) || isClientGone(res) || res.writableEnded) {
+      return;
+    }
     const formatted = formatErrorMessage(err, "agent");
     res.status(formatted.status).json({ error: formatted.message, code: formatted.code });
   }
@@ -1993,7 +2119,8 @@ app.post("/api/ai/test", async (req: Request, res: Response) => {
             model: textModel,
             contents: 'Balas persis {"ok":true}',
             config: { responseMimeType: "application/json" },
-          })
+          }),
+        res
       );
       if (r.text) {
         results.text = {
@@ -2006,6 +2133,7 @@ app.post("/api/ai/test", async (req: Request, res: Response) => {
         throw new Error("Respons teks kosong");
       }
     }).catch((err) => {
+      if (isClientAbortError(err) || isClientGone(res)) return;
       const f = formatErrorMessage(err, "text");
       results.text = {
         model: textModel,
@@ -2024,7 +2152,8 @@ app.post("/api/ai/test", async (req: Request, res: Response) => {
             model: imageModel,
             contents: "Minimalist solid blue square icon on white background, no text.",
             config: { imageConfig: { aspectRatio: "1:1" } },
-          })
+          }),
+        res
       );
       const hasImg = (r.candidates?.[0]?.content?.parts ?? []).some((p) => p.inlineData?.data);
       if (hasImg) {
@@ -2038,6 +2167,7 @@ app.post("/api/ai/test", async (req: Request, res: Response) => {
         throw new Error("Tidak ada gambar yang dihasilkan");
       }
     }).catch((err) => {
+      if (isClientAbortError(err) || isClientGone(res)) return;
       const f = formatErrorMessage(err, "image");
       results.image = {
         model: imageModel,
@@ -2048,7 +2178,14 @@ app.post("/api/ai/test", async (req: Request, res: Response) => {
     }),
 
     runWithKey(async (apiKey) => {
-      const ttsOut = await generateTtsWithFormatFallback(apiKey, ttsModel, "Tes suara", "Kore");
+      const ttsOut = await generateTtsWithFormatFallback(
+        apiKey,
+        ttsModel,
+        "Tes suara",
+        "Kore",
+        undefined,
+        res
+      );
       if (ttsOut.pcmBase64) {
         results.tts = {
           model: ttsModel,
@@ -2060,6 +2197,7 @@ app.post("/api/ai/test", async (req: Request, res: Response) => {
         throw new Error("Tidak ada data audio yang dihasilkan");
       }
     }).catch((err) => {
+      if (isClientAbortError(err) || isClientGone(res)) return;
       const f = formatErrorMessage(err, "tts");
       results.tts = {
         model: ttsModel,
@@ -2077,6 +2215,7 @@ app.post("/api/ai/test", async (req: Request, res: Response) => {
         mimeType: "audio/wav",
         totalDur: 1,
         language: "Bahasa Indonesia",
+        res,
       });
       results.transcribe = {
         model: tr.modelUsed,
@@ -2089,6 +2228,7 @@ app.post("/api/ai/test", async (req: Request, res: Response) => {
         routeUsed: tr.routeUsed,
       };
     }).catch((err) => {
+      if (isClientAbortError(err) || isClientGone(res)) return;
       const f = formatErrorMessage(err, "transcribe");
       results.transcribe = {
         model: transcribeModel,
@@ -2121,7 +2261,8 @@ app.post("/api/ai/test", async (req: Request, res: Response) => {
                 },
               },
               { timeout: 120000 }
-            )
+            ),
+          res
         );
         if (interaction.output_video?.data || interaction.output_video?.uri) {
           results.video = {
@@ -2134,6 +2275,7 @@ app.post("/api/ai/test", async (req: Request, res: Response) => {
           throw new Error("Output video tidak tersedia");
         }
       }).catch((err) => {
+        if (isClientAbortError(err) || isClientGone(res)) return;
         const f = formatErrorMessage(err, "video");
         results.video = {
           model: videoModel,
@@ -2146,11 +2288,15 @@ app.post("/api/ai/test", async (req: Request, res: Response) => {
   }
 
   await Promise.all(tasks);
+  if (isClientGone(res) || res.writableEnded) return;
   res.json({ results });
 });
 
 // Express error handling middleware for malformed JSON and unexpected server errors
-app.use((err: unknown, req: Request, res: Response, next: NextFunction) => {
+app.use((err: unknown, _req: Request, res: Response, next: NextFunction) => {
+  if (isClientAbortError(err) || isClientGone(res) || res.writableEnded) {
+    return;
+  }
   if (res.headersSent) {
     return next(err);
   }
@@ -2197,4 +2343,8 @@ async function startServer() {
   });
 }
 
-startServer();
+export { app };
+
+if (process.env.MOTIONKU_NO_AUTOSTART !== "1") {
+  startServer();
+}
