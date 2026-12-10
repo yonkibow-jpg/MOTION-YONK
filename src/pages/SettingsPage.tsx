@@ -397,6 +397,12 @@ export function SettingsPage() {
           </button>
         </div>
 
+        {!requiresPin && (
+          <div className="rounded-lg bg-amber-500/10 border border-amber-500/25 p-3 text-xs text-amber-200/90 leading-relaxed">
+            PIN akses belum aktif. Siapa pun yang tahu alamat app ini bisa memakai API key Anda.
+          </div>
+        )}
+
         <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
           <div className="text-xs text-emerald-400 flex items-center gap-1.5">
             {pinSavedNotice && (

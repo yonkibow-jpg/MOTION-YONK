@@ -75,12 +75,20 @@ async function postJson<T>(url: string, body: unknown, signal?: AbortSignal): Pr
   return payload as T;
 }
 
-export async function getAiStatus(): Promise<{ hasEnvKey: boolean; requiresPin?: boolean }> {
+export async function getAiStatus(): Promise<{
+  hasEnvKey: boolean;
+  requiresPin?: boolean;
+  pinProtected?: boolean;
+}> {
   const res = await fetch("/api/ai/status");
   if (!res.ok) {
-    return { hasEnvKey: false, requiresPin: false };
+    return { hasEnvKey: false, requiresPin: false, pinProtected: false };
   }
-  return (await res.json()) as { hasEnvKey: boolean; requiresPin?: boolean };
+  return (await res.json()) as {
+    hasEnvKey: boolean;
+    requiresPin?: boolean;
+    pinProtected?: boolean;
+  };
 }
 
 export async function generateJsonText<T>(params: {

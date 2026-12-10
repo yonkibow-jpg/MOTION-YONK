@@ -49,6 +49,12 @@ function safeCompareStrings(a: string, b: string): boolean {
 }
 
 app.use("/api/ai", (req: Request, res: Response, next: NextFunction) => {
+  const normalizedPath = req.path.replace(/\/+$/, "") || "/";
+  if (normalizedPath === "/status") {
+    next();
+    return;
+  }
+
   const now = Date.now();
   const ip = getClientIp(req);
 
@@ -72,12 +78,6 @@ app.use("/api/ai", (req: Request, res: Response, next: NextFunction) => {
       error: "Terlalu banyak permintaan dari alamat IP ini (maksimal 60 per menit). Tunggu sebentar lalu coba lagi.",
       code: "RATE_LIMITED",
     });
-    return;
-  }
-
-  const normalizedPath = req.path.replace(/\/+$/, "") || "/";
-  if (normalizedPath === "/status") {
-    next();
     return;
   }
 
@@ -1611,6 +1611,38 @@ app.post("/api/ai/test", async (req: Request, res: Response) => {
 
   await Promise.all(tasks);
   res.json({ results });
+});
+
+app.get("/api/ai/status", (_req: Request, res: Response) => {
+  const envKey = process.env.GEMINI_API_KEY?.trim() || "";
+  const hasEnvKey = Boolean(envKey);
+  const requiresPin = Boolean(process.env.APP_ACCESS_PIN?.trim());
+  res.json({
+    hasEnvKey,
+    requiresPin,
+    pinProtected: requiresPin,
+    models: GEMINI_MODELS,
+  });
+});
+
+// Express error handling middleware for malformed JSON and unexpected server errors
+app.use((err: unknown, req: Request, res: Response, next: NextFunction) => {
+  if (res.headersSent) {
+    return next(err);
+  }
+  const anyErr = err as { type?: string; status?: number; statusCode?: number };
+  if (anyErr?.type === "entity.parse.failed" || anyErr?.status === 400 || anyErr?.statusCode === 400) {
+    res.status(400).json({
+      error: "Format body JSON tidak valid atau rusak.",
+      code: "BAD_JSON",
+    });
+    return;
+  }
+  const status = Number(anyErr?.status || anyErr?.statusCode || 500);
+  res.status(status >= 400 && status < 600 ? status : 500).json({
+    error: "Terjadi kesalahan internal pada server.",
+    code: "SERVER_ERROR",
+  });
 });
 
 async function startServer() {
