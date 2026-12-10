@@ -12,6 +12,7 @@ import { ContextTab } from "../components/mediaStudio/ContextTab";
 import { MediaTab } from "../components/mediaStudio/MediaTab";
 import { TimelineTab } from "../components/mediaStudio/TimelineTab";
 import { AspectRatioOption, pickRandomMotion } from "../lib/assembler";
+import { getErrorDetail } from "../lib/ai";
 import { runMediaStudioAgentTurn } from "../lib/mediaStudioAgent";
 import {
   createEmptyMediaStudioProject,
@@ -55,12 +56,14 @@ export function MediaStudioPage({
   const [chatExpanded, setChatExpanded] = useState(false);
   const [agentSending, setAgentSending] = useState(false);
   const [agentError, setAgentError] = useState("");
+  const [agentErrorDetail, setAgentErrorDetail] = useState("");
   const [dragOverWorkspace, setDragOverWorkspace] = useState(false);
   const [externalExportTrigger, setExternalExportTrigger] = useState(0);
 
   const projectRef = useRef<MediaStudioProject | null>(null);
   projectRef.current = activeProject;
   const dragCounterRef = useRef(0);
+  const lastAgentTurnRef = useRef<{ text: string; mode?: AgentMode } | null>(null);
 
   const loadProjects = useCallback(async () => {
     setLoadingList(true);
@@ -247,7 +250,9 @@ export function MediaStudioPage({
     appendUserMsg = true
   ) => {
     if (!projectRef.current || !activeVideo) return;
+    lastAgentTurnRef.current = { text, mode: overrideMode };
     setAgentError("");
+    setAgentErrorDetail("");
     setAgentSending(true);
 
     const modeToUse = overrideMode ?? activeVideo.mode;
@@ -310,6 +315,7 @@ export function MediaStudioPage({
       setAgentError(
         err instanceof Error ? err.message : "Gagal berkomunikasi dengan agen AI."
       );
+      setAgentErrorDetail(getErrorDetail(err));
     } finally {
       setAgentSending(false);
     }
@@ -569,15 +575,45 @@ export function MediaStudioPage({
       <div className="flex-1 flex flex-col lg:flex-row min-h-0">
         <div className="flex-1 min-w-0 p-4 overflow-y-auto space-y-4">
           {agentError && (
-            <div className="rounded-xl bg-rose-500/10 border border-rose-500/25 px-4 py-2.5 text-xs text-rose-300 flex items-center justify-between">
-              <span>{agentError}</span>
-              <button
-                type="button"
-                onClick={() => setAgentError("")}
-                className="text-rose-200 underline ml-2"
-              >
-                Tutup
-              </button>
+            <div className="rounded-xl bg-rose-500/10 border border-rose-500/25 px-4 py-3 space-y-2">
+              <div className="flex items-center justify-between gap-3 text-xs text-rose-300">
+                <span>{agentError}</span>
+                <div className="flex items-center gap-2 shrink-0">
+                  {lastAgentTurnRef.current && (
+                    <button
+                      type="button"
+                      disabled={agentSending}
+                      onClick={() => {
+                        const last = lastAgentTurnRef.current;
+                        if (last) {
+                          runAgentWithText(last.text, last.mode, false);
+                        }
+                      }}
+                      className="px-2.5 py-1 rounded-lg text-xs font-medium bg-rose-500/20 text-rose-200 hover:bg-rose-500/30 disabled:opacity-50 whitespace-nowrap"
+                    >
+                      {agentSending ? "Mencoba..." : "Coba lagi"}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAgentError("");
+                      setAgentErrorDetail("");
+                    }}
+                    className="text-rose-200 underline"
+                  >
+                    Tutup
+                  </button>
+                </div>
+              </div>
+              {agentErrorDetail && (
+                <details className="text-xs text-rose-200/80">
+                  <summary className="cursor-pointer select-none">Detail teknis</summary>
+                  <pre className="mt-1 whitespace-pre-wrap font-mono text-[11px] bg-black/30 rounded p-2 overflow-x-auto">
+                    {agentErrorDetail}
+                  </pre>
+                </details>
+              )}
             </div>
           )}
 

@@ -6,14 +6,31 @@ export class AiApiError extends Error {
   status: number;
   code: string;
   unavailable?: boolean;
+  detail?: string;
+  finishReason?: string;
 
-  constructor(message: string, status = 500, code = "AI_ERROR", unavailable = false) {
+  constructor(
+    message: string,
+    status = 500,
+    code = "AI_ERROR",
+    unavailable = false,
+    detail?: string,
+    finishReason?: string
+  ) {
     super(message);
     this.name = "AiApiError";
     this.status = status;
     this.code = code;
     this.unavailable = unavailable;
+    this.detail = detail;
+    this.finishReason = finishReason;
   }
+}
+
+export function getErrorDetail(err: unknown): string {
+  if (err instanceof AiApiError && err.detail) return err.detail;
+  if (err instanceof Error && err.stack) return err.message;
+  return "";
 }
 
 async function buildHeaders(): Promise<Record<string, string>> {
@@ -35,7 +52,35 @@ async function buildHeaders(): Promise<Record<string, string>> {
   return headers;
 }
 
-async function postJson<T>(url: string, body: unknown, signal?: AbortSignal): Promise<T> {
+interface HttpPayloadMeta {
+  status: number;
+  contentType: string;
+  rawSnippet: string;
+  payloadKeys: string[];
+  detail: string;
+}
+
+function formatHttpDetail(params: {
+  status: number;
+  contentType: string;
+  payloadKeys: string[];
+  rawSnippet: string;
+  extra?: string;
+}): string {
+  const keysStr = params.payloadKeys.length ? params.payloadKeys.join(", ") : "(kosong)";
+  const snippetStr = params.rawSnippet.trim() ? params.rawSnippet : "(kosong)";
+  return `Status HTTP: ${params.status} | Content-Type: ${
+    params.contentType || "(kosong)"
+  } | Key payload: ${keysStr} | Body (200 kar): ${snippetStr}${
+    params.extra ? ` | ${params.extra}` : ""
+  }`;
+}
+
+async function postJsonWithMeta<T>(
+  url: string,
+  body: unknown,
+  signal?: AbortSignal
+): Promise<{ data: T; meta: HttpPayloadMeta }> {
   const headers = await buildHeaders();
   let res: Response;
   try {
@@ -52,40 +97,120 @@ async function postJson<T>(url: string, body: unknown, signal?: AbortSignal): Pr
     throw new AiApiError(
       "Koneksi jaringan terputus atau server lokal tidak merespons. Periksa koneksi Anda lalu coba lagi.",
       0,
-      "NETWORK_ERROR"
+      "NETWORK_ERROR",
+      false,
+      err instanceof Error ? err.message : String(err ?? "")
     );
   }
 
-  const payload = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+  const contentType = res.headers.get("content-type") || "(kosong)";
+  const rawText = await res.text().catch(() => "");
+  const rawSnippet = rawText.slice(0, 200);
+
+  let parsedJson: unknown = null;
+  let validJson = false;
+  if (rawText.trim().length > 0) {
+    try {
+      parsedJson = JSON.parse(rawText);
+      validJson = true;
+    } catch {
+      validJson = false;
+    }
+  }
+
+  const payloadObj =
+    validJson &&
+    parsedJson !== null &&
+    typeof parsedJson === "object" &&
+    !Array.isArray(parsedJson)
+      ? (parsedJson as Record<string, unknown>)
+      : null;
+
+  const payloadKeys = payloadObj ? Object.keys(payloadObj) : [];
+
   if (!res.ok) {
-    const code = typeof payload.code === "string" ? payload.code : "AI_ERROR";
+    const code = payloadObj && typeof payloadObj.code === "string" ? payloadObj.code : "AI_ERROR";
+    const finishReason =
+      payloadObj && typeof payloadObj.finishReason === "string"
+        ? payloadObj.finishReason
+        : undefined;
     const defaultMsg =
       res.status === 401
-        ? "PIN akses tidak cocok atau otorisasi gagal (401). Periksa PIN akses di halaman Pengaturan."
+        ? "Kunci API tidak valid atau otorisasi gagal (401). Periksa Secrets AI Studio atau key cadangan di halaman Pengaturan."
         : `Permintaan gagal dengan kode ${res.status}.`;
+    const detail = formatHttpDetail({
+      status: res.status,
+      contentType,
+      payloadKeys,
+      rawSnippet,
+      extra: finishReason ? `code=${code}, finishReason=${finishReason}` : `code=${code}`,
+    });
     throw new AiApiError(
-      typeof payload.error === "string" ? payload.error : defaultMsg,
+      payloadObj && typeof payloadObj.error === "string" ? payloadObj.error : defaultMsg,
       res.status,
       code,
-      Boolean(payload.unavailable)
+      Boolean(payloadObj?.unavailable),
+      detail,
+      finishReason
     );
   }
-  return payload as T;
+
+  if (!rawText.trim() || !validJson || !payloadObj) {
+    const detail = formatHttpDetail({
+      status: res.status,
+      contentType,
+      payloadKeys,
+      rawSnippet,
+      extra: !rawText.trim()
+        ? "body_kosong"
+        : !validJson
+        ? "json_tidak_valid"
+        : "bukan_objek_json",
+    });
+    throw new AiApiError(
+      "Server membalas tanpa hasil. Coba lagi.",
+      res.status,
+      "EMPTY_RESPONSE",
+      false,
+      detail
+    );
+  }
+
+  const detail = formatHttpDetail({
+    status: res.status,
+    contentType,
+    payloadKeys,
+    rawSnippet,
+  });
+
+  return {
+    data: payloadObj as T,
+    meta: {
+      status: res.status,
+      contentType,
+      rawSnippet,
+      payloadKeys,
+      detail,
+    },
+  };
+}
+
+async function postJson<T>(url: string, body: unknown, signal?: AbortSignal): Promise<T> {
+  const { data } = await postJsonWithMeta<T>(url, body, signal);
+  return data;
 }
 
 export async function getAiStatus(): Promise<{
   hasEnvKey: boolean;
-  requiresPin?: boolean;
-  pinProtected?: boolean;
+  defaultApiVersion?: string;
 }> {
   const res = await fetch("/api/ai/status");
   if (!res.ok) {
-    return { hasEnvKey: false, requiresPin: false, pinProtected: false };
+    return { hasEnvKey: false };
   }
   return (await res.json()) as {
     hasEnvKey: boolean;
-    requiresPin?: boolean;
-    pinProtected?: boolean;
+    defaultApiVersion?: string;
   };
 }
 
@@ -94,10 +219,23 @@ export async function generateJsonText<T>(params: {
   systemInstruction?: string;
   responseSchema?: Record<string, unknown>;
   lowThinking?: boolean;
+  requiredKeys?: string[];
+  onFallbackModelUsed?: (info: {
+    modelUsed: string;
+    requestedModel?: string;
+    apiVersionUsed?: string;
+  }) => void;
   signal?: AbortSignal;
 }): Promise<T> {
   incrementSessionUsage("text");
-  const data = await postJson<{ text: string; parsed: T }>(
+  const { data, meta } = await postJsonWithMeta<{
+    text?: string;
+    parsed?: unknown;
+    modelUsed?: string;
+    requestedModel?: string;
+    fallbackUsed?: boolean;
+    apiVersionUsed?: string;
+  }>(
     "/api/ai/text",
     {
       prompt: params.prompt,
@@ -107,7 +245,47 @@ export async function generateJsonText<T>(params: {
     },
     params.signal
   );
-  return data.parsed;
+
+  if (
+    data.parsed === null ||
+    data.parsed === undefined ||
+    typeof data.parsed !== "object" ||
+    Array.isArray(data.parsed)
+  ) {
+    throw new AiApiError(
+      "AI tidak mengembalikan hasil yang bisa dibaca. Coba lagi.",
+      meta.status,
+      "EMPTY_RESPONSE",
+      false,
+      `${meta.detail} | parsed=${String(data.parsed)}`
+    );
+  }
+
+  const parsedObj = data.parsed as Record<string, unknown>;
+  if (params.requiredKeys && params.requiredKeys.length > 0) {
+    const missing = params.requiredKeys.filter(
+      (key) => !(key in parsedObj) || parsedObj[key] === undefined || parsedObj[key] === null
+    );
+    if (missing.length > 0) {
+      throw new AiApiError(
+        `AI mengembalikan format yang tidak lengkap (kurang: ${missing.join(", ")})`,
+        meta.status,
+        "INCOMPLETE_FORMAT",
+        false,
+        `${meta.detail} | parsedKeys=${Object.keys(parsedObj).join(", ") || "(kosong)"}`
+      );
+    }
+  }
+
+  if (data.fallbackUsed && data.modelUsed) {
+    params.onFallbackModelUsed?.({
+      modelUsed: data.modelUsed,
+      requestedModel: data.requestedModel,
+      apiVersionUsed: data.apiVersionUsed,
+    });
+  }
+
+  return parsedObj as T;
 }
 
 export interface ReferenceImageInput {
@@ -262,13 +440,19 @@ export async function transcribeAudioForCaptions(params: {
   rawText: string;
   segments: Array<{ startSec: number; endSec: number; text: string }>;
   timingMode: "official" | "estimated";
+  modelUsed?: string;
+  routeUsed?: string;
+  apiVersionUsed?: string;
 }> {
   incrementSessionUsage("transcribe");
   const audioBase64 = await blobToBase64(params.audioBlob);
   const res = await postJson<{
-    rawText: string;
-    segments: Array<{ startSec: number; endSec: number; text: string }>;
+    rawText?: string;
+    segments?: Array<{ startSec: number; endSec: number; text: string }>;
     timingMode?: "official" | "estimated";
+    modelUsed?: string;
+    routeUsed?: string;
+    apiVersionUsed?: string;
   }>(
     "/api/ai/transcribe",
     {
@@ -281,9 +465,12 @@ export async function transcribeAudioForCaptions(params: {
   );
 
   return {
-    rawText: res.rawText,
-    segments: normalizeClientSegments(res.segments ?? [], params.durationSec),
+    rawText: typeof res.rawText === "string" ? res.rawText : "",
+    segments: normalizeClientSegments(Array.isArray(res.segments) ? res.segments : [], params.durationSec),
     timingMode: res.timingMode === "official" ? "official" : "estimated",
+    modelUsed: res.modelUsed,
+    routeUsed: res.routeUsed,
+    apiVersionUsed: res.apiVersionUsed,
   };
 }
 
@@ -302,9 +489,15 @@ export async function callAgentStep(params: {
   candidateContent: unknown;
   text: string;
   functionCalls: AgentFunctionCall[];
+  apiVersionUsed?: string;
 }> {
   incrementSessionUsage("text");
-  return postJson(
+  const res = await postJson<{
+    candidateContent?: unknown;
+    text?: string;
+    functionCalls?: AgentFunctionCall[];
+    apiVersionUsed?: string;
+  }>(
     "/api/ai/agent",
     {
       contents: params.contents,
@@ -313,6 +506,13 @@ export async function callAgentStep(params: {
     },
     params.signal
   );
+
+  return {
+    candidateContent: res.candidateContent ?? null,
+    text: typeof res.text === "string" ? res.text : "",
+    functionCalls: Array.isArray(res.functionCalls) ? res.functionCalls : [],
+    apiVersionUsed: res.apiVersionUsed,
+  };
 }
 
 export async function importUrlAsset(
@@ -331,7 +531,13 @@ export async function importUrlAsset(
 export interface ConnectionTestResult {
   results: Record<
     "text" | "image" | "tts" | "transcribe" | "video",
-    { model: string; ok: boolean | null; message: string }
+    {
+      model: string;
+      ok: boolean | null;
+      message: string;
+      apiVersionUsed?: string;
+      routeUsed?: string;
+    }
   >;
 }
 

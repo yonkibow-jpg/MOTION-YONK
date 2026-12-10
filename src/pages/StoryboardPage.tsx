@@ -29,6 +29,7 @@ import {
   generateImage,
   generateJsonText,
   generateVideoFromImage,
+  getErrorDetail,
   ReferenceImageInput,
 } from "../lib/ai";
 import {
@@ -146,6 +147,8 @@ export function StoryboardPage({ onSendToMediaStudio }: StoryboardPageProps) {
 
   const [planning, setPlanning] = useState(false);
   const [planError, setPlanError] = useState("");
+  const [planErrorDetail, setPlanErrorDetail] = useState("");
+  const [fallbackModelNotice, setFallbackModelNotice] = useState("");
 
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [pendingEstimate, setPendingEstimate] = useState<CostEstimate | null>(null);
@@ -225,6 +228,8 @@ export function StoryboardPage({ onSendToMediaStudio }: StoryboardPageProps) {
     setVideoError("");
     setAiVideoUnavailableMsg("");
     setPlanError("");
+    setPlanErrorDetail("");
+    setFallbackModelNotice("");
     setRenderProgress(null);
     setState(createDefaultStoryboard());
   };
@@ -271,6 +276,8 @@ export function StoryboardPage({ onSendToMediaStudio }: StoryboardPageProps) {
     }
 
     setPlanError("");
+    setPlanErrorDetail("");
+    setFallbackModelNotice("");
     setPlanning(true);
 
     try {
@@ -336,33 +343,37 @@ Jika cerita tidak memiliki tokoh manusia/makhluk khusus (misalnya murni foto pro
               .join("\n")}`;
 
       const result = await generateJsonText<{
-        title: string;
-        location: string;
-        lighting: string;
-        characters: Array<Omit<CharacterEntry, "id">>;
-        frames: Array<Omit<StoryFrame, "id">>;
+        title?: string;
+        location?: string;
+        lighting?: string;
+        characters?: Array<Partial<Omit<CharacterEntry, "id">>>;
+        frames?: Array<Partial<Omit<StoryFrame, "id">>>;
       }>({
         prompt: userPrompt,
         systemInstruction,
         responseSchema: schema,
+        requiredKeys: ["characters", "frames"],
+        onFallbackModelUsed: ({ modelUsed }) => {
+          setFallbackModelNotice(`Memakai model cadangan: ${modelUsed}`);
+        },
       });
 
-      const characters: CharacterEntry[] = (result.characters ?? []).map((c) => ({
+      const characters: CharacterEntry[] = (result?.characters ?? []).map((c) => ({
         id: `ch_${crypto.randomUUID()}`,
-        name: c.name || "Karakter",
-        face: c.face || "",
-        hair: c.hair || "",
-        age: c.age || "",
-        outfit: c.outfit || "",
-        signatureColors: c.signatureColors || "",
+        name: c?.name || "Karakter",
+        face: c?.face || "",
+        hair: c?.hair || "",
+        age: c?.age || "",
+        outfit: c?.outfit || "",
+        signatureColors: c?.signatureColors || "",
       }));
 
-      const frames: StoryFrame[] = (result.frames ?? []).map((f) => ({
+      const frames: StoryFrame[] = (result?.frames ?? []).map((f) => ({
         id: `fr_${crypto.randomUUID()}`,
-        prompt: f.prompt || "",
-        cameraAngle: f.cameraAngle || "Medium shot",
-        continuityNote: f.continuityNote || "",
-        durationSec: Math.max(3, Math.min(8, Number(f.durationSec) || 4)),
+        prompt: f?.prompt || "",
+        cameraAngle: f?.cameraAngle || "Medium shot",
+        continuityNote: f?.continuityNote || "",
+        durationSec: Math.max(3, Math.min(8, Number(f?.durationSec) || 4)),
       }));
 
       if (!frames.length) {
@@ -375,9 +386,9 @@ Jika cerita tidak memiliki tokoh manusia/makhluk khusus (misalnya murni foto pro
       setState((prev) => ({
         ...prev,
         step: 2,
-        title: result.title || "Storyboard",
-        location: result.location || "",
-        lighting: result.lighting || "",
+        title: result?.title || "Storyboard",
+        location: result?.location || "",
+        lighting: result?.lighting || "",
         characters,
         frames,
         finalVideoAssetId: undefined,
@@ -386,6 +397,7 @@ Jika cerita tidak memiliki tokoh manusia/makhluk khusus (misalnya murni foto pro
       setPlanError(
         err instanceof Error ? err.message : "Gagal merencanakan storyboard."
       );
+      setPlanErrorDetail(getErrorDetail(err));
     } finally {
       setPlanning(false);
     }
@@ -1197,16 +1209,33 @@ Jika cerita tidak memiliki tokoh manusia/makhluk khusus (misalnya murni foto pro
             )}
           </div>
 
+          {fallbackModelNotice && (
+            <div className="rounded-xl bg-amber-500/10 border border-amber-500/25 px-4 py-2.5 text-xs text-amber-200">
+              {fallbackModelNotice}
+            </div>
+          )}
+
           {planError && (
-            <div className="rounded-xl bg-rose-500/10 border border-rose-500/25 px-4 py-3 flex items-center justify-between gap-3">
-              <p className="text-sm text-rose-300">{planError}</p>
-              <button
-                type="button"
-                onClick={handlePlanFrames}
-                className="px-3 py-1 rounded-lg text-xs font-medium bg-rose-500/20 text-rose-200 hover:bg-rose-500/30 whitespace-nowrap shrink-0"
-              >
-                Coba lagi
-              </button>
+            <div className="rounded-xl bg-rose-500/10 border border-rose-500/25 px-4 py-3 space-y-2">
+              <div className="flex items-center justify-between gap-3">
+                <p className="text-sm text-rose-300">{planError}</p>
+                <button
+                  type="button"
+                  disabled={planning}
+                  onClick={handlePlanFrames}
+                  className="px-3 py-1 rounded-lg text-xs font-medium bg-rose-500/20 text-rose-200 hover:bg-rose-500/30 disabled:opacity-50 whitespace-nowrap shrink-0"
+                >
+                  {planning ? "Mencoba..." : "Coba lagi"}
+                </button>
+              </div>
+              {planErrorDetail && (
+                <details className="text-xs text-rose-200/80">
+                  <summary className="cursor-pointer select-none">Detail teknis</summary>
+                  <pre className="mt-1 whitespace-pre-wrap font-mono text-[11px] bg-black/30 rounded p-2 overflow-x-auto">
+                    {planErrorDetail}
+                  </pre>
+                </details>
+              )}
             </div>
           )}
 
@@ -1302,6 +1331,12 @@ Jika cerita tidak memiliki tokoh manusia/makhluk khusus (misalnya murni foto pro
               )}
             </div>
           </div>
+
+          {fallbackModelNotice && (
+            <div className="rounded-xl bg-amber-500/10 border border-amber-500/25 px-4 py-2.5 text-xs text-amber-200">
+              {fallbackModelNotice}
+            </div>
+          )}
 
           {queueItems.length > 0 && (
             <ProgressList

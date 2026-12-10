@@ -24,7 +24,7 @@ import { ProgressList } from "../components/shared/ProgressList";
 import { ConfirmCost } from "../components/shared/ConfirmCost";
 import { BlobImage } from "../components/shared/BlobMedia";
 import { COMIC_STYLES } from "../config/styles";
-import { generateImage, generateJsonText, ReferenceImageInput } from "../lib/ai";
+import { generateImage, generateJsonText, getErrorDetail, ReferenceImageInput } from "../lib/ai";
 import {
   checkSessionCostLimit,
   CostEstimate,
@@ -134,6 +134,8 @@ export function ComicPage({ onSendToMediaStudio }: ComicPageProps) {
 
   const [planning, setPlanning] = useState(false);
   const [planError, setPlanError] = useState("");
+  const [planErrorDetail, setPlanErrorDetail] = useState("");
+  const [fallbackModelNotice, setFallbackModelNotice] = useState("");
 
   const [activePageIdx, setActivePageIdx] = useState(0);
   const [selectedBubbleRef, setSelectedBubbleRef] = useState<{
@@ -247,6 +249,8 @@ export function ComicPage({ onSendToMediaStudio }: ComicPageProps) {
     await deleteProject(state.id).catch(() => {});
     setQueueItems([]);
     setPlanError("");
+    setPlanErrorDetail("");
+    setFallbackModelNotice("");
     setGenError("");
     setActivePageIdx(0);
     setSelectedBubbleRef(null);
@@ -264,6 +268,8 @@ export function ComicPage({ onSendToMediaStudio }: ComicPageProps) {
     }
 
     setPlanError("");
+    setPlanErrorDetail("");
+    setFallbackModelNotice("");
     setPlanning(true);
 
     try {
@@ -345,16 +351,16 @@ Bahasa dialog, narasi, dan judul bab: ${state.language}.
           : `Naskah cerita komik untuk diadaptasi menjadi ${state.pageCount} halaman:\n${state.ideaOrScript.trim()}`;
 
       const result = await generateJsonText<{
-        title: string;
-        location: string;
-        lighting: string;
-        characters: Array<Omit<CharacterEntry, "id">>;
-        pages: Array<{
-          layoutId: string;
-          panels: Array<{
-            imagePrompt: string;
-            cameraAngle: string;
-            dialogs: Array<{ speaker: string; text: string; type: string }>;
+        title?: string;
+        location?: string;
+        lighting?: string;
+        characters?: Array<Partial<Omit<CharacterEntry, "id">>>;
+        pages?: Array<{
+          layoutId?: string;
+          panels?: Array<{
+            imagePrompt?: string;
+            cameraAngle?: string;
+            dialogs?: Array<{ speaker?: string; text?: string; type?: string }>;
             sfxText?: string;
           }>;
         }>;
@@ -362,30 +368,34 @@ Bahasa dialog, narasi, dan judul bab: ${state.language}.
         prompt: userPrompt,
         systemInstruction,
         responseSchema: schema,
+        requiredKeys: ["characters", "pages"],
+        onFallbackModelUsed: ({ modelUsed }) => {
+          setFallbackModelNotice(`Memakai model cadangan: ${modelUsed}`);
+        },
       });
 
-      const characters: CharacterEntry[] = (result.characters ?? []).map((c) => ({
+      const characters: CharacterEntry[] = (result?.characters ?? []).map((c) => ({
         id: `ch_${crypto.randomUUID()}`,
-        name: c.name || "Tokoh",
-        face: c.face || "",
-        hair: c.hair || "",
-        age: c.age || "",
-        outfit: c.outfit || "",
-        signatureColors: c.signatureColors || "",
+        name: c?.name || "Tokoh",
+        face: c?.face || "",
+        hair: c?.hair || "",
+        age: c?.age || "",
+        outfit: c?.outfit || "",
+        signatureColors: c?.signatureColors || "",
       }));
 
-      const pages: ComicPageData[] = (result.pages ?? []).map((pg) => {
-        const layout = getLayoutById(pg.layoutId);
+      const pages: ComicPageData[] = (result?.pages ?? []).map((pg) => {
+        const layout = getLayoutById(pg?.layoutId || "");
         const panels: ComicPanel[] = Array.from({ length: layout.panelCount }).map(
           (_, pIdx) => {
-            const rawPanel = pg.panels?.[pIdx];
+            const rawPanel = pg?.panels?.[pIdx];
             const bubbles: ComicBubble[] = [];
 
             (rawPanel?.dialogs ?? []).slice(0, 3).forEach((dlg, dIdx) => {
               const normType: BubbleType =
-                dlg.type === "thought" || dlg.type === "pikiran"
+                dlg?.type === "thought" || dlg?.type === "pikiran"
                   ? "thought"
-                  : dlg.type === "narration" || dlg.type === "narasi"
+                  : dlg?.type === "narration" || dlg?.type === "narasi"
                   ? "narration"
                   : "speech";
               const x = normType === "narration" ? 5 : dIdx % 2 === 0 ? 6 : 48;
@@ -393,8 +403,8 @@ Bahasa dialog, narasi, dan judul bab: ${state.language}.
               bubbles.push({
                 id: `bb_${crypto.randomUUID()}`,
                 type: normType,
-                speaker: dlg.speaker || "",
-                text: dlg.text || "",
+                speaker: dlg?.speaker || "",
+                text: dlg?.text || "",
                 x,
                 y: Math.min(68, y),
                 w: normType === "narration" ? 88 : 44,
@@ -445,9 +455,9 @@ Bahasa dialog, narasi, dan judul bab: ${state.language}.
       setState((prev) => ({
         ...prev,
         step: 2,
-        title: result.title || "Bab 1",
-        location: result.location || "",
-        lighting: result.lighting || "",
+        title: result?.title || "Bab 1",
+        location: result?.location || "",
+        lighting: result?.lighting || "",
         characters,
         pages,
       }));
@@ -455,6 +465,7 @@ Bahasa dialog, narasi, dan judul bab: ${state.language}.
       setPlanError(
         err instanceof Error ? err.message : "Gagal menyusun bab komik."
       );
+      setPlanErrorDetail(getErrorDetail(err));
     } finally {
       setPlanning(false);
     }
@@ -1357,16 +1368,33 @@ Style: ${selectedStyle.styleSentence}`;
             )}
           </div>
 
+          {fallbackModelNotice && (
+            <div className="rounded-xl bg-amber-500/10 border border-amber-500/25 px-4 py-2.5 text-xs text-amber-200">
+              {fallbackModelNotice}
+            </div>
+          )}
+
           {planError && (
-            <div className="rounded-xl bg-rose-500/10 border border-rose-500/25 px-4 py-3 flex items-center justify-between gap-3">
-              <p className="text-sm text-rose-300">{planError}</p>
-              <button
-                type="button"
-                onClick={handleWriteChapter}
-                className="px-3 py-1 rounded-lg text-xs font-medium bg-rose-500/20 text-rose-200 hover:bg-rose-500/30"
-              >
-                Coba lagi
-              </button>
+            <div className="rounded-xl bg-rose-500/10 border border-rose-500/25 px-4 py-3 space-y-2">
+              <div className="flex items-center justify-between gap-3">
+                <p className="text-sm text-rose-300">{planError}</p>
+                <button
+                  type="button"
+                  disabled={planning}
+                  onClick={handleWriteChapter}
+                  className="px-3 py-1 rounded-lg text-xs font-medium bg-rose-500/20 text-rose-200 hover:bg-rose-500/30 disabled:opacity-50 whitespace-nowrap shrink-0"
+                >
+                  {planning ? "Mencoba..." : "Coba lagi"}
+                </button>
+              </div>
+              {planErrorDetail && (
+                <details className="text-xs text-rose-200/80">
+                  <summary className="cursor-pointer select-none">Detail teknis</summary>
+                  <pre className="mt-1 whitespace-pre-wrap font-mono text-[11px] bg-black/30 rounded p-2 overflow-x-auto">
+                    {planErrorDetail}
+                  </pre>
+                </details>
+              )}
             </div>
           )}
 
@@ -1507,6 +1535,12 @@ Style: ${selectedStyle.styleSentence}`;
               </div>
             </div>
           </div>
+
+          {fallbackModelNotice && (
+            <div className="rounded-xl bg-amber-500/10 border border-amber-500/25 px-4 py-2.5 text-xs text-amber-200">
+              {fallbackModelNotice}
+            </div>
+          )}
 
           {missingFonts.length > 0 && (
             <div className="rounded-xl bg-amber-500/12 border border-amber-500/35 px-4 py-3 flex items-start gap-2.5 text-xs text-amber-200">

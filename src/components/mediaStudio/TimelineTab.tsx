@@ -1,6 +1,6 @@
 import { ChangeEvent, PointerEvent as ReactPointerEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AlertTriangle, Captions, Check, Download, Film, Loader2, Music, Pause, Play, Plus, Repeat, RotateCcw, Sparkles, Trash2, Upload, Volume2, VolumeX, X, XCircle } from "lucide-react";
-import { transcribeAudioForCaptions } from "../../lib/ai";
+import { getErrorDetail, transcribeAudioForCaptions } from "../../lib/ai";
 import {
   CaptionBlock,
   CaptionStyleId,
@@ -100,6 +100,7 @@ export function TimelineTab({
 
   const [autoCaptioning, setAutoCaptioning] = useState(false);
   const [captionError, setCaptionError] = useState("");
+  const [captionErrorDetail, setCaptionErrorDetail] = useState("");
 
   const [isExporting, setIsExporting] = useState(false);
   const [exportProgress, setExportProgress] = useState<RenderProgress | null>(null);
@@ -629,9 +630,28 @@ export function TimelineTab({
 
   const handleAutoCaption = async () => {
     setCaptionError("");
+    setCaptionErrorDetail("");
     const voiClips = video.clips.filter((c) => c.track === "VOI");
     if (!voiClips.length) {
-      setCaptionError("Tambahkan audio voice-over ke jalur VOI terlebih dahulu.");
+      setCaptionError("Belum ada suara di timeline. Tambahkan suara ke trek VOI dulu.");
+      return;
+    }
+
+    const validAudioClips: Array<{
+      clip: MediaTimelineClip;
+      blob: Blob;
+    }> = [];
+    for (const vc of voiClips) {
+      const asset = project.mediaAssets.find((a) => a.id === vc.mediaAssetId);
+      if (!asset) continue;
+      const stored = await getAsset(asset.blobAssetId);
+      if (stored?.blob && stored.blob.size > 0) {
+        validAudioClips.push({ clip: vc, blob: stored.blob });
+      }
+    }
+
+    if (!validAudioClips.length) {
+      setCaptionError("Belum ada suara di timeline. Tambahkan suara ke trek VOI dulu.");
       return;
     }
 
@@ -639,14 +659,9 @@ export function TimelineTab({
     try {
       const newBlocks: CaptionBlock[] = [];
       let timingMode: "official" | "estimated" = "official";
-      for (const vc of voiClips) {
-        const asset = project.mediaAssets.find((a) => a.id === vc.mediaAssetId);
-        if (!asset) continue;
-        const stored = await getAsset(asset.blobAssetId);
-        if (!stored?.blob) continue;
-
+      for (const { clip: vc, blob } of validAudioClips) {
         const tr = await transcribeAudioForCaptions({
-          audioBlob: stored.blob,
+          audioBlob: blob,
           durationSec: vc.durationSec,
           language: "Bahasa Indonesia",
         });
@@ -664,6 +679,11 @@ export function TimelineTab({
         }
       }
 
+      if (newBlocks.length === 0) {
+        setCaptionError("Transkripsi selesai tetapi tidak ditemukan ucapan yang dapat dijadikan caption.");
+        return;
+      }
+
       onUpdateVideo((v) => ({
         ...v,
         captions: newBlocks,
@@ -674,6 +694,7 @@ export function TimelineTab({
       setCaptionError(
         err instanceof Error ? err.message : "Gagal membuat auto-caption."
       );
+      setCaptionErrorDetail(getErrorDetail(err));
     } finally {
       setAutoCaptioning(false);
     }
@@ -1093,6 +1114,51 @@ export function TimelineTab({
             <p className="text-xs text-rose-300 bg-rose-500/10 border border-rose-500/25 rounded-lg px-3 py-2">
               {convertError}
             </p>
+          )}
+        </div>
+      )}
+
+      {autoCaptioning && (
+        <div className="rounded-xl bg-blue-500/10 border border-blue-500/30 px-4 py-2.5 flex items-center gap-2.5 text-xs text-blue-200">
+          <Loader2 className="w-4 h-4 animate-spin text-blue-400 shrink-0" />
+          <span>Membuat caption otomatis dari trek VOI...</span>
+        </div>
+      )}
+
+      {captionError && (
+        <div className="rounded-xl bg-rose-500/10 border border-rose-500/25 px-4 py-3 space-y-2">
+          <div className="flex items-center justify-between gap-3 text-xs text-rose-300">
+            <span>{captionError}</span>
+            <div className="flex items-center gap-2 shrink-0">
+              {video.clips.some((c) => c.track === "VOI") && (
+                <button
+                  type="button"
+                  disabled={autoCaptioning}
+                  onClick={handleAutoCaption}
+                  className="px-2.5 py-1 rounded-lg text-xs font-medium bg-rose-500/20 text-rose-200 hover:bg-rose-500/30 disabled:opacity-50 whitespace-nowrap"
+                >
+                  {autoCaptioning ? "Mencoba..." : "Coba lagi"}
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  setCaptionError("");
+                  setCaptionErrorDetail("");
+                }}
+                className="text-rose-200 underline"
+              >
+                Tutup
+              </button>
+            </div>
+          </div>
+          {captionErrorDetail && (
+            <details className="text-xs text-rose-200/80">
+              <summary className="cursor-pointer select-none">Detail teknis</summary>
+              <pre className="mt-1 whitespace-pre-wrap font-mono text-[11px] bg-black/30 rounded p-2 overflow-x-auto">
+                {captionErrorDetail}
+              </pre>
+            </details>
           )}
         </div>
       )}
@@ -1529,9 +1595,17 @@ export function TimelineTab({
           </div>
 
           {captionError && (
-            <p className="text-xs text-rose-300 bg-rose-500/10 border border-rose-500/20 rounded-lg px-3 py-2">
-              {captionError}
-            </p>
+            <div className="rounded-lg bg-rose-500/10 border border-rose-500/20 px-3 py-2 space-y-1.5 text-xs text-rose-300">
+              <p>{captionError}</p>
+              {captionErrorDetail && (
+                <details className="text-rose-200/80">
+                  <summary className="cursor-pointer select-none">Detail teknis</summary>
+                  <pre className="mt-1 whitespace-pre-wrap font-mono text-[11px] bg-black/30 rounded p-2 overflow-x-auto">
+                    {captionErrorDetail}
+                  </pre>
+                </details>
+              )}
+            </div>
           )}
 
           {/* 6 Caption Styles */}

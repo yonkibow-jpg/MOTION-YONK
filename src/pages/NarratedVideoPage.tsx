@@ -20,7 +20,7 @@ import { ConfirmCost } from "../components/shared/ConfirmCost";
 import { VideoResultPanel } from "../components/shared/VideoResultPanel";
 import { NARRATION_STYLES, NARRATED_STYLES } from "../config/styles";
 import { TTS_VOICES, TtsVoiceId } from "../config/models";
-import { generateImage, generateJsonText, generateTts } from "../lib/ai";
+import { generateImage, generateJsonText, generateTts, getErrorDetail } from "../lib/ai";
 import {
   checkSessionCostLimit,
   CostEstimate,
@@ -127,6 +127,8 @@ export function NarratedVideoPage({ onSendToMediaStudio }: NarratedVideoPageProp
 
   const [planning, setPlanning] = useState(false);
   const [planError, setPlanError] = useState("");
+  const [planErrorDetail, setPlanErrorDetail] = useState("");
+  const [fallbackModelNotice, setFallbackModelNotice] = useState("");
 
   const [previewingVoice, setPreviewingVoice] = useState<string | null>(null);
   const [voicePreviewError, setVoicePreviewError] = useState("");
@@ -198,6 +200,8 @@ export function NarratedVideoPage({ onSendToMediaStudio }: NarratedVideoPageProp
     setQueueItems([]);
     setProductionError("");
     setPlanError("");
+    setPlanErrorDetail("");
+    setFallbackModelNotice("");
     setRenderProgress(null);
     setState(createDefaultState());
   };
@@ -263,6 +267,8 @@ export function NarratedVideoPage({ onSendToMediaStudio }: NarratedVideoPageProp
     }
 
     setPlanError("");
+    setPlanErrorDetail("");
+    setFallbackModelNotice("");
     setPlanning(true);
 
     try {
@@ -310,23 +316,27 @@ ATURAN KERAS: JANGAN mengubah, menambah, mengurangi, atau memparafrase satu kata
           : `Naskah persis pengguna (pecah menjadi adegan tanpa mengubah kata apa pun):\n\n${state.topicOrScript.trim()}`;
 
       const result = await generateJsonText<{
-        title: string;
-        scenes: Array<{
-          narration: string;
-          imagePrompt: string;
-          estimatedSec: number;
+        title?: string;
+        scenes?: Array<{
+          narration?: string;
+          imagePrompt?: string;
+          estimatedSec?: number;
         }>;
       }>({
         prompt: userPrompt,
         systemInstruction,
         responseSchema: schema,
+        requiredKeys: ["scenes"],
+        onFallbackModelUsed: ({ modelUsed }) => {
+          setFallbackModelNotice(`Memakai model cadangan: ${modelUsed}`);
+        },
       });
 
-      const scenes: NarratedScene[] = (result.scenes ?? []).map((sc, idx) => ({
+      const scenes: NarratedScene[] = (result?.scenes ?? []).map((sc, idx) => ({
         id: `sc_${crypto.randomUUID()}`,
-        narration: sc.narration?.trim() || "",
-        imagePrompt: sc.imagePrompt?.trim() || "",
-        estimatedSec: Math.max(3, Number(sc.estimatedSec) || 6),
+        narration: sc?.narration?.trim() || "",
+        imagePrompt: sc?.imagePrompt?.trim() || "",
+        estimatedSec: Math.max(3, Number(sc?.estimatedSec) || 6),
         motion: pickRandomMotion(idx),
       }));
 
@@ -339,7 +349,7 @@ ATURAN KERAS: JANGAN mengubah, menambah, mengurangi, atau memparafrase satu kata
       setState((prev) => ({
         ...prev,
         step: 2,
-        title: result.title?.trim() || "Video Penjelas",
+        title: result?.title?.trim() || "Video Penjelas",
         scenes,
         finalVideoAssetId: undefined,
       }));
@@ -349,6 +359,7 @@ ATURAN KERAS: JANGAN mengubah, menambah, mengurangi, atau memparafrase satu kata
           ? err.message
           : "Gagal menulis rencana narasi. Silakan coba lagi."
       );
+      setPlanErrorDetail(getErrorDetail(err));
     } finally {
       setPlanning(false);
     }
@@ -1092,16 +1103,33 @@ ATURAN KERAS: JANGAN mengubah, menambah, mengurangi, atau memparafrase satu kata
               )}
             </div>
 
+            {fallbackModelNotice && (
+              <div className="rounded-xl bg-amber-500/10 border border-amber-500/25 px-4 py-2.5 text-xs text-amber-200">
+                {fallbackModelNotice}
+              </div>
+            )}
+
             {planError && (
-              <div className="rounded-xl bg-rose-500/10 border border-rose-500/25 px-4 py-3 flex items-center justify-between gap-3">
-                <p className="text-sm text-rose-300">{planError}</p>
-                <button
-                  type="button"
-                  onClick={handleWriteNarration}
-                  className="px-3 py-1 rounded-lg text-xs font-medium bg-rose-500/20 text-rose-200 hover:bg-rose-500/30 whitespace-nowrap shrink-0"
-                >
-                  Coba lagi
-                </button>
+              <div className="rounded-xl bg-rose-500/10 border border-rose-500/25 px-4 py-3 space-y-2">
+                <div className="flex items-center justify-between gap-3">
+                  <p className="text-sm text-rose-300">{planError}</p>
+                  <button
+                    type="button"
+                    disabled={planning}
+                    onClick={handleWriteNarration}
+                    className="px-3 py-1 rounded-lg text-xs font-medium bg-rose-500/20 text-rose-200 hover:bg-rose-500/30 disabled:opacity-50 whitespace-nowrap shrink-0"
+                  >
+                    {planning ? "Mencoba..." : "Coba lagi"}
+                  </button>
+                </div>
+                {planErrorDetail && (
+                  <details className="text-xs text-rose-200/80">
+                    <summary className="cursor-pointer select-none">Detail teknis</summary>
+                    <pre className="mt-1 whitespace-pre-wrap font-mono text-[11px] bg-black/30 rounded p-2 overflow-x-auto">
+                      {planErrorDetail}
+                    </pre>
+                  </details>
+                )}
               </div>
             )}
 
@@ -1188,6 +1216,12 @@ ATURAN KERAS: JANGAN mengubah, menambah, mengurangi, atau memparafrase satu kata
             <span className="text-zinc-200 font-mono">{state.orientation}</span> ·{" "}
             <span className="text-amber-300 font-medium">Biarkan tab ini terlihat sampai render selesai.</span>
           </p>
+
+          {fallbackModelNotice && (
+            <div className="rounded-xl bg-amber-500/10 border border-amber-500/25 px-4 py-2.5 text-xs text-amber-200">
+              {fallbackModelNotice}
+            </div>
+          )}
 
           {queueItems.length > 0 && (
             <ProgressList

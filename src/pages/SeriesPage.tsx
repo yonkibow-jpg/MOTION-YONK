@@ -36,6 +36,7 @@ import {
   generateJsonText,
   generateTts,
   generateVideoFromImage,
+  getErrorDetail,
   ReferenceImageInput,
 } from "../lib/ai";
 import {
@@ -222,6 +223,8 @@ export function SeriesPage({
   const [uploadError, setUploadError] = useState("");
   const [analyzing, setAnalyzing] = useState(false);
   const [analyzeError, setAnalyzeError] = useState("");
+  const [analyzeErrorDetail, setAnalyzeErrorDetail] = useState("");
+  const [fallbackModelNotice, setFallbackModelNotice] = useState("");
 
   // Active tab in Step 2: "sheets" or episode id
   const [activeSubTab, setActiveSubTab] = useState<string>("sheets");
@@ -246,6 +249,9 @@ export function SeriesPage({
   const [busyItemId, setBusyItemId] = useState<string | null>(null);
 
   const abortRef = useRef<AbortController | null>(null);
+  const activeBatchRef = useRef<{ type: "sheets" } | { type: "episode"; episodeId: string } | null>(
+    null
+  );
   const stateRef = useRef(state);
   stateRef.current = state;
 
@@ -323,17 +329,22 @@ export function SeriesPage({
     setQueueItems([]);
     setRunError("");
     setAnalyzeError("");
+    setAnalyzeErrorDetail("");
+    setFallbackModelNotice("");
     setActiveSubTab("sheets");
   };
 
   const handleAnalyzeScript = async () => {
     if (!state.scriptText.trim()) {
       setAnalyzeError("Tempel naskah atau unggah berkas naskah terlebih dahulu.");
+      setAnalyzeErrorDetail("");
       return;
     }
 
     setAnalyzing(true);
     setAnalyzeError("");
+    setAnalyzeErrorDetail("");
+    setFallbackModelNotice("");
 
     const selectedStyle =
       SERIES_STYLES.find((s) => s.id === state.styleId) ?? SERIES_STYLES[0];
@@ -477,60 +488,64 @@ ${state.scriptText.slice(0, 28000)}`;
         }>;
       }
 
-      const result = await generateJsonText<RawAnalysis>({
+      const result = await generateJsonText<Partial<RawAnalysis>>({
         prompt,
         responseSchema: schema,
+        requiredKeys: ["characters", "episodes"],
+        onFallbackModelUsed: ({ modelUsed }) => {
+          setFallbackModelNotice(`Memakai model cadangan: ${modelUsed}`);
+        },
       });
 
       const validVoiceIds = new Set(TTS_VOICES.map((v) => v.id));
 
-      const characters: SeriesCharacter[] = (result.characters ?? []).map((c, idx) => {
-        const picked = validVoiceIds.has(c.suggestedVoice as TtsVoiceId)
+      const characters: SeriesCharacter[] = (result?.characters ?? []).map((c, idx) => {
+        const picked = validVoiceIds.has(c?.suggestedVoice as TtsVoiceId)
           ? (c.suggestedVoice as TtsVoiceId)
           : TTS_VOICES[idx % TTS_VOICES.length].id;
         return {
           id: `char_${crypto.randomUUID()}`,
-          name: c.name || `Karakter ${idx + 1}`,
-          age: c.age || "",
-          face: c.face || "",
-          hair: c.hair || "",
-          outfit: c.outfit || "",
-          signatureColors: c.signatureColors || "",
-          voiceTraits: c.voiceTraits || "",
+          name: c?.name || `Karakter ${idx + 1}`,
+          age: c?.age || "",
+          face: c?.face || "",
+          hair: c?.hair || "",
+          outfit: c?.outfit || "",
+          signatureColors: c?.signatureColors || "",
+          voiceTraits: c?.voiceTraits || "",
           voiceId: picked,
           locked: false,
         };
       });
 
-      const locations: SeriesLocation[] = (result.locations ?? []).map((l, idx) => ({
+      const locations: SeriesLocation[] = (result?.locations ?? []).map((l, idx) => ({
         id: `loc_${crypto.randomUUID()}`,
-        name: l.name || `Lokasi ${idx + 1}`,
-        visualDescription: l.visualDescription || "",
-        lighting: l.lighting || "Cahaya alami konsisten",
+        name: l?.name || `Lokasi ${idx + 1}`,
+        visualDescription: l?.visualDescription || "",
+        lighting: l?.lighting || "Cahaya alami konsisten",
         locked: false,
       }));
 
-      const episodes: SeriesEpisode[] = (result.episodes ?? []).map((ep, epIdx) => {
+      const episodes: SeriesEpisode[] = (result?.episodes ?? []).map((ep, epIdx) => {
         const shots: SeriesShot[] = [];
-        for (const sc of ep.scenes ?? []) {
-          for (const rawShot of sc.shots ?? []) {
-            const dlg = (rawShot.dialogue || "").trim();
+        for (const sc of ep?.scenes ?? []) {
+          for (const rawShot of sc?.shots ?? []) {
+            const dlg = (rawShot?.dialogue || "").trim();
             const chunks = dlg ? splitDialogueIntoChunks(dlg, 10) : [""];
             for (let ci = 0; ci < chunks.length; ci++) {
               shots.push({
                 id: `shot_${crypto.randomUUID()}`,
-                sceneTitle: sc.sceneTitle || "Adegan",
-                locationName: sc.locationName || locations[0]?.name || "",
+                sceneTitle: sc?.sceneTitle || "Adegan",
+                locationName: sc?.locationName || locations[0]?.name || "",
                 visualDescription:
                   ci === 0
-                    ? rawShot.visualDescription
-                    : `${rawShot.visualDescription}, continuing the dialogue expression seamlessly`,
-                cameraAngle: rawShot.cameraAngle || "Medium shot",
-                speaker: rawShot.speaker || "",
+                    ? rawShot?.visualDescription || "Scene visual"
+                    : `${rawShot?.visualDescription || "Scene visual"}, continuing the dialogue expression seamlessly`,
+                cameraAngle: rawShot?.cameraAngle || "Medium shot",
+                speaker: rawShot?.speaker || "",
                 dialogue: chunks[ci],
                 durationSec: Math.min(
                   8,
-                  Math.max(2.5, Number(rawShot.durationSec) || 4)
+                  Math.max(2.5, Number(rawShot?.durationSec) || 4)
                 ),
                 status: "pending",
               });
@@ -539,16 +554,20 @@ ${state.scriptText.slice(0, 28000)}`;
         }
         return {
           id: `ep_${crypto.randomUUID()}`,
-          title: ep.title || `Episode ${epIdx + 1}`,
-          summary: ep.summary || "",
+          title: ep?.title || `Episode ${epIdx + 1}`,
+          summary: ep?.summary || "",
           shots,
         };
       });
 
+      if (!episodes.length) {
+        throw new Error("AI tidak menghasilkan daftar episode. Coba perjelas naskah Anda.");
+      }
+
       setState((p) => ({
         ...p,
         step: 2,
-        title: result.title || "Serial Baru",
+        title: result?.title || "Serial Baru",
         characters,
         locations,
         episodes,
@@ -558,6 +577,7 @@ ${state.scriptText.slice(0, 28000)}`;
       setAnalyzeError(
         err instanceof Error ? err.message : "Gagal menganalisis naskah menjadi serial."
       );
+      setAnalyzeErrorDetail(getErrorDetail(err));
     } finally {
       setAnalyzing(false);
     }
@@ -701,15 +721,20 @@ ${state.scriptText.slice(0, 28000)}`;
     e.target.value = "";
   };
 
-  const executeGenerateAllSheets = async () => {
+  const executeGenerateAllSheets = async (onlyIds?: Set<string>) => {
     setConfirmOpen(false);
     setRunError("");
+    activeBatchRef.current = { type: "sheets" };
     const controller = new AbortController();
     abortRef.current = controller;
     setIsRunning(true);
 
-    const charsTodo = stateRef.current.characters.filter((c) => !c.locked && !c.sheetAssetId);
-    const locsTodo = stateRef.current.locations.filter((l) => !l.locked && !l.sheetAssetId);
+    const charsTodo = stateRef.current.characters.filter(
+      (c) => !c.locked && (!c.sheetAssetId || onlyIds?.has(c.id)) && (!onlyIds || onlyIds.has(c.id))
+    );
+    const locsTodo = stateRef.current.locations.filter(
+      (l) => !l.locked && (!l.sheetAssetId || onlyIds?.has(l.id)) && (!onlyIds || onlyIds.has(l.id))
+    );
 
     const queue: QueueItemState[] = [
       ...charsTodo.map((c) => ({
@@ -1113,11 +1138,16 @@ ${state.scriptText.slice(0, 28000)}`;
     return { imageAssetId: imgAssetId };
   };
 
-  const executeEpisodeProduction = async (episodeId: string, forceAssemble = true) => {
+  const executeEpisodeProduction = async (
+    episodeId: string,
+    forceAssemble = true,
+    onlyQueueIds?: Set<string>
+  ) => {
     setConfirmOpen(false);
     setRunError("");
     setAiVideoUnavailableMsg("");
     setRenderProgress(null);
+    activeBatchRef.current = { type: "episode", episodeId };
 
     const controller = new AbortController();
     abortRef.current = controller;
@@ -1129,12 +1159,19 @@ ${state.scriptText.slice(0, 28000)}`;
 
       // Determine missing unlocked character/location sheets + unfinished shots (resume!)
       const missingChars = stateRef.current.characters.filter(
-        (c) => !c.locked && !c.sheetAssetId
+        (c) =>
+          !c.locked &&
+          !c.sheetAssetId &&
+          (!onlyQueueIds || onlyQueueIds.has(`sheet_${c.id}`))
       );
       const missingLocs = stateRef.current.locations.filter(
-        (l) => !l.locked && !l.sheetAssetId
+        (l) =>
+          !l.locked &&
+          !l.sheetAssetId &&
+          (!onlyQueueIds || onlyQueueIds.has(`loc_${l.id}`))
       );
       const unfinishedShots = epSnapshot.shots.filter((sh) => {
+        if (onlyQueueIds && !onlyQueueIds.has(sh.id)) return false;
         if (!sh.startImageAssetId) return true;
         if (stateRef.current.productionMode === "video") return !sh.aiVideoAssetId;
         if (sh.dialogue.trim()) return !sh.audioAssetId;
@@ -1154,11 +1191,11 @@ ${state.scriptText.slice(0, 28000)}`;
           status: "waiting" as const,
           attempt: 0,
         })),
-        ...unfinishedShots.map((sh, i) => ({
+        ...unfinishedShots.map((sh) => ({
           id: sh.id,
           label: `Shot ${epSnapshot.shots.findIndex((s) => s.id === sh.id) + 1} (${sh.sceneTitle})`,
           status: "waiting" as const,
-          attempt: i >= 0 ? 0 : 0,
+          attempt: 0,
         })),
       ];
       setQueueItems(q);
@@ -1630,16 +1667,33 @@ ${state.scriptText.slice(0, 28000)}`;
             )}
           </div>
 
+          {fallbackModelNotice && (
+            <div className="rounded-xl bg-amber-500/10 border border-amber-500/25 px-4 py-2.5 text-xs text-amber-200">
+              {fallbackModelNotice}
+            </div>
+          )}
+
           {analyzeError && (
-            <div className="rounded-xl bg-rose-500/10 border border-rose-500/25 px-4 py-3 flex items-center justify-between gap-3">
-              <p className="text-sm text-rose-300">{analyzeError}</p>
-              <button
-                type="button"
-                onClick={handleAnalyzeScript}
-                className="px-3 py-1 rounded-lg text-xs font-medium bg-rose-500/20 text-rose-200 hover:bg-rose-500/30 whitespace-nowrap shrink-0"
-              >
-                Coba lagi
-              </button>
+            <div className="rounded-xl bg-rose-500/10 border border-rose-500/25 px-4 py-3 space-y-2">
+              <div className="flex items-center justify-between gap-3">
+                <p className="text-sm text-rose-300">{analyzeError}</p>
+                <button
+                  type="button"
+                  disabled={analyzing}
+                  onClick={handleAnalyzeScript}
+                  className="px-3 py-1 rounded-lg text-xs font-medium bg-rose-500/20 text-rose-200 hover:bg-rose-500/30 disabled:opacity-50 whitespace-nowrap shrink-0"
+                >
+                  {analyzing ? "Mencoba..." : "Coba lagi"}
+                </button>
+              </div>
+              {analyzeErrorDetail && (
+                <details className="text-xs text-rose-200/80">
+                  <summary className="cursor-pointer select-none">Detail teknis</summary>
+                  <pre className="mt-1 whitespace-pre-wrap font-mono text-[11px] bg-black/30 rounded p-2 overflow-x-auto">
+                    {analyzeErrorDetail}
+                  </pre>
+                </details>
+              )}
             </div>
           )}
 
@@ -1739,12 +1793,38 @@ ${state.scriptText.slice(0, 28000)}`;
             </div>
           </div>
 
+          {fallbackModelNotice && (
+            <div className="rounded-xl bg-amber-500/10 border border-amber-500/25 px-4 py-2.5 text-xs text-amber-200">
+              {fallbackModelNotice}
+            </div>
+          )}
+
           {queueItems.length > 0 && (
             <ProgressList
               title="Progres produksi"
               items={queueItems}
               running={isRunning}
               onCancel={() => abortRef.current?.abort()}
+              onRetryItem={(itemId) => {
+                const batch = activeBatchRef.current;
+                if (batch?.type === "sheets") {
+                  executeGenerateAllSheets(new Set([itemId]));
+                } else if (batch?.type === "episode") {
+                  executeEpisodeProduction(batch.episodeId, true, new Set([itemId]));
+                }
+              }}
+              onRetryAllFailed={() => {
+                const failed = new Set(
+                  queueItems.filter((i) => i.status === "error").map((i) => i.id)
+                );
+                if (failed.size === 0) return;
+                const batch = activeBatchRef.current;
+                if (batch?.type === "sheets") {
+                  executeGenerateAllSheets(failed);
+                } else if (batch?.type === "episode") {
+                  executeEpisodeProduction(batch.episodeId, true, failed);
+                }
+              }}
             />
           )}
 

@@ -7,7 +7,7 @@ import fs from "fs";
 import net from "net";
 import path from "path";
 import { fileURLToPath } from "url";
-import { AudioTranscriptionConfigMode, GoogleGenAI, ThinkingLevel } from "@google/genai";
+import { AudioTranscriptionConfigMode, GoogleGenAI, ThinkingLevel, Type } from "@google/genai";
 import { GEMINI_MODELS, MODEL_CHOICES } from "./src/config/models.ts";
 
 const currentDir =
@@ -103,9 +103,20 @@ function resolveApiKeys(req: Request): ResolvedKeys | null {
   return null;
 }
 
-function createStandardClient(apiKey: string) {
+type GeminiApiVersion = "v1" | "v1beta";
+
+const DEFAULT_GEMINI_API_VERSION: GeminiApiVersion =
+  process.env.GEMINI_API_VERSION?.trim() === "v1" ? "v1" : "v1beta";
+
+const modelApiVersionCache = new Map<string, GeminiApiVersion>();
+
+function createClient(
+  apiKey: string,
+  apiVersion: GeminiApiVersion = DEFAULT_GEMINI_API_VERSION
+) {
   return new GoogleGenAI({
     apiKey,
+    apiVersion,
     httpOptions: {
       headers: {
         "User-Agent": "aistudio-build",
@@ -114,15 +125,61 @@ function createStandardClient(apiKey: string) {
   });
 }
 
-function createTtsClient(apiKey: string) {
-  return new GoogleGenAI({
-    apiKey,
-    apiVersion: "v1beta",
-    httpOptions: {
-      headers: {
-        "User-Agent": "aistudio-build",
-      },
-    },
+function isApiVersionMismatchError(err: unknown): boolean {
+  const status = extractStatusCode(err);
+  const raw = err instanceof Error ? err.message : String(err ?? "");
+  if (status === 404) return true;
+  return /not found for API version|unsupported.*api version|is not supported for this version/i.test(
+    raw
+  );
+}
+
+function isUnsupportedGenerateContentError(err: unknown): boolean {
+  const status = extractStatusCode(err);
+  const raw = err instanceof Error ? err.message : String(err ?? "");
+  if (status === 404) return true;
+  return (
+    (status === 400 || status === 404) &&
+    /generateContent|not supported|unsupported|not found/i.test(raw)
+  );
+}
+
+async function executeWithApiVersionRetry<T>(
+  model: string,
+  apiKey: string,
+  fn: (ai: GoogleGenAI, apiVersion: GeminiApiVersion) => Promise<T>
+): Promise<{ data: T; apiVersionUsed: GeminiApiVersion }> {
+  const primaryVersion = modelApiVersionCache.get(model) ?? DEFAULT_GEMINI_API_VERSION;
+  try {
+    const data = await fn(createClient(apiKey, primaryVersion), primaryVersion);
+    modelApiVersionCache.set(model, primaryVersion);
+    return { data, apiVersionUsed: primaryVersion };
+  } catch (err) {
+    if (!isApiVersionMismatchError(err)) {
+      throw err;
+    }
+    const alternateVersion: GeminiApiVersion = primaryVersion === "v1beta" ? "v1" : "v1beta";
+    const data = await fn(createClient(apiKey, alternateVersion), alternateVersion);
+    modelApiVersionCache.set(model, alternateVersion);
+    return { data, apiVersionUsed: alternateVersion };
+  }
+}
+
+function sleepWithAbort(ms: number, req?: Request): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (req?.destroyed) {
+      reject(new Error("Permintaan dibatalkan oleh klien."));
+      return;
+    }
+    const timer = setTimeout(() => {
+      req?.off("close", onClose);
+      resolve();
+    }, ms);
+    const onClose = () => {
+      clearTimeout(timer);
+      reject(new Error("Permintaan dibatalkan oleh klien."));
+    };
+    req?.once("close", onClose);
   });
 }
 
@@ -247,7 +304,10 @@ const SAFETY_REASONS = new Set([
   "OTHER",
 ]);
 
-function formatErrorMessage(err: unknown): { message: string; status: number; code: string } {
+function formatErrorMessage(
+  err: unknown,
+  category?: "text" | "image" | "tts" | "video" | "transcribe" | "agent"
+): { message: string; status: number; code: string } {
   const structured = extractStructuredErrorInfo(err);
   const status = extractStatusCode(err);
   const raw = err instanceof Error ? err.message : String(err ?? "Terjadi kesalahan");
@@ -271,7 +331,11 @@ function formatErrorMessage(err: unknown): { message: string; status: number; co
       status: 429,
       code: "QUOTA_EXCEEDED",
       message:
-        "Kuota API Gemini habis atau batas permintaan tercapai (429). Periksa kuota akun atau isi key cadangan di Pengaturan.",
+        category === "image"
+          ? "Kuota gambar API key Anda habis atau terbatas. Cek batas kuota key di AI Studio, atau isi key cadangan di Pengaturan."
+          : category === "text"
+          ? "Kuota teks API key Anda habis atau terbatas (429). Tunggu sebentar atau isi key cadangan di Pengaturan."
+          : "Kuota API Gemini habis atau batas permintaan tercapai (429). Periksa kuota akun atau isi key cadangan di Pengaturan.",
     };
   }
 
@@ -307,7 +371,9 @@ function formatErrorMessage(err: unknown): { message: string; status: number; co
         status: 429,
         code: "QUOTA_EXCEEDED",
         message:
-          "Kuota API Gemini habis atau batas permintaan tercapai (429). Periksa kuota akun atau isi key cadangan di Pengaturan.",
+          category === "image"
+            ? "Kuota gambar API key Anda habis atau terbatas. Cek batas kuota key di AI Studio, atau isi key cadangan di Pengaturan."
+            : "Kuota API Gemini habis atau batas permintaan tercapai (429). Periksa kuota akun atau isi key cadangan di Pengaturan.",
       };
     }
     if (/\b(SAFETY|PROHIBITED_CONTENT|IMAGE_SAFETY|BLOCKLIST|SPII)\b/i.test(raw)) {
@@ -613,7 +679,7 @@ function parseWavOrRawPcm(base64Audio: string): {
 }
 
 async function generateTtsWithFormatFallback(
-  ttsAi: GoogleGenAI,
+  apiKey: string,
   model: string,
   text: string,
   voiceName: string,
@@ -625,39 +691,46 @@ async function generateTtsWithFormatFallback(
   }
   const contents = [{ role: "user", parts: [partPayload] }];
 
-  const callWithVoiceConfig = (voiceConfig: Record<string, unknown>) =>
-    ttsAi.models.generateContent({
-      model,
-      contents: contents as never,
-      config: {
-        responseModalities: ["AUDIO"],
-        speechConfig: {
-          voiceConfig: voiceConfig as never,
-        },
-      },
-    });
+  const { data: response, apiVersionUsed } = await executeWithApiVersionRetry(
+    model,
+    apiKey,
+    async (ttsAi) => {
+      const callWithVoiceConfig = (voiceConfig: Record<string, unknown>) =>
+        ttsAi.models.generateContent({
+          model,
+          contents: contents as never,
+          config: {
+            responseModalities: ["AUDIO"],
+            speechConfig: {
+              voiceConfig: voiceConfig as never,
+            },
+          },
+        });
 
-  let response;
-  try {
-    // Format terbaru Gemini 3.8 TTS: speechConfig.voiceConfig.voice
-    response = await callWithVoiceConfig({ voice: voiceName });
-  } catch (err) {
-    const code = extractStatusCode(err);
-    if (code === 400 || code === 500) {
-      // Cadangan sekali saja dengan format lama prebuiltVoiceConfig
-      response = await callWithVoiceConfig({
-        prebuiltVoiceConfig: { voiceName },
-      });
-    } else {
-      throw err;
+      try {
+        // Format terbaru Gemini 3.8 TTS: speechConfig.voiceConfig.voice
+        return await callWithVoiceConfig({ voice: voiceName });
+      } catch (err) {
+        const code = extractStatusCode(err);
+        if (code === 400 || code === 500) {
+          // Cadangan sekali saja dengan format lama prebuiltVoiceConfig
+          return await callWithVoiceConfig({
+            prebuiltVoiceConfig: { voiceName },
+          });
+        }
+        throw err;
+      }
     }
-  }
+  );
 
   assertNotBlocked(response as never);
   const outParts = response.candidates?.[0]?.content?.parts ?? [];
   for (const part of outParts) {
     if (part.inlineData?.data) {
-      return parseWavOrRawPcm(part.inlineData.data);
+      return {
+        ...parseWavOrRawPcm(part.inlineData.data),
+        apiVersionUsed,
+      };
     }
   }
   throw new Error("Model TTS tidak mengembalikan data audio.");
@@ -828,12 +901,330 @@ function createSilentWavBase64(seconds = 1, sampleRate = 16000): string {
 
 // ---------- Routes ----------
 
+class EmptyModelOutputError extends Error {
+  status = 502;
+  code = "EMPTY_MODEL_OUTPUT";
+  finishReason: string;
+  constructor(finishReason = "UNKNOWN") {
+    super("Model tidak menghasilkan keluaran. Coba lagi.");
+    this.name = "EmptyModelOutputError";
+    this.finishReason = finishReason;
+  }
+}
+
+async function runTextWithRetriesAndFallback(params: {
+  apiKey: string;
+  requestedModel: string;
+  prompt: string;
+  config: Record<string, unknown>;
+  req?: Request;
+}) {
+  const callSingleModel = async (model: string) =>
+    executeWithApiVersionRetry(model, params.apiKey, async (ai) =>
+      ai.models.generateContent({
+        model,
+        contents: params.prompt,
+        config: params.config,
+      })
+    );
+
+  // Retry primary model on 503 with 2s, 5s, 10s delays
+  const retryDelays = [2000, 5000, 10000];
+  let lastErr: unknown = null;
+
+  for (let attempt = 0; attempt <= retryDelays.length; attempt++) {
+    try {
+      const { data: response, apiVersionUsed } = await callSingleModel(
+        params.requestedModel
+      );
+      return {
+        response,
+        modelUsed: params.requestedModel,
+        requestedModel: params.requestedModel,
+        fallbackUsed: false,
+        apiVersionUsed,
+      };
+    } catch (err) {
+      lastErr = err;
+      const status = extractStatusCode(err);
+      if (status !== 503) {
+        // Never fall back to another model on 429 or other non-503 errors
+        throw err;
+      }
+      if (attempt < retryDelays.length) {
+        await sleepWithAbort(retryDelays[attempt], params.req);
+      }
+    }
+  }
+
+  // Primary exhausted 503 retries: try fallback text models from MODEL_CHOICES.text sequentially
+  const fallbackModels = MODEL_CHOICES.text
+    .map((m) => m.id)
+    .filter((id) => id !== params.requestedModel);
+
+  for (const fallbackModel of fallbackModels) {
+    try {
+      const { data: response, apiVersionUsed } = await callSingleModel(fallbackModel);
+      return {
+        response,
+        modelUsed: fallbackModel,
+        requestedModel: params.requestedModel,
+        fallbackUsed: true,
+        apiVersionUsed,
+      };
+    } catch (err) {
+      lastErr = err;
+      const status = extractStatusCode(err);
+      if (status === 429) {
+        // Never continue model fallback on 429 quota exhaustion
+        throw err;
+      }
+      if (status !== 503 && status !== 404) {
+        throw err;
+      }
+    }
+  }
+
+  throw lastErr;
+}
+
+async function runTranscriptionWithFallback(params: {
+  apiKey: string;
+  audioBase64: string;
+  mimeType: string;
+  totalDur: number;
+  language?: string;
+}) {
+  const audioPart = {
+    inlineData: {
+      mimeType: params.mimeType || "audio/wav",
+      data: params.audioBase64,
+    },
+  };
+
+  try {
+    let officialWords: Array<{ word: string; startSec: number; endSec: number }> = [];
+    let rawTextFromOfficial = "";
+    let apiVersionUsed: GeminiApiVersion = DEFAULT_GEMINI_API_VERSION;
+
+    try {
+      const resOfficial = await executeWithApiVersionRetry(
+        GEMINI_MODELS.transcribe,
+        params.apiKey,
+        (ai) =>
+          ai.models.generateContent({
+            model: GEMINI_MODELS.transcribe,
+            contents: {
+              parts: [
+                audioPart,
+                {
+                  text: params.language
+                    ? `Transkripsikan audio ini dalam bahasa ${params.language}.`
+                    : "Transkripsikan audio ini secara akurat.",
+                },
+              ],
+            },
+            config: {
+              audioTranscriptionConfig: {
+                wordTimestamp: true,
+                mode: AudioTranscriptionConfigMode.VERBATIM,
+              },
+            },
+          })
+      );
+      apiVersionUsed = resOfficial.apiVersionUsed;
+      assertNotBlocked(resOfficial.data as never);
+      rawTextFromOfficial = (resOfficial.data.text ?? "").trim();
+      officialWords = extractOfficialWords(resOfficial.data);
+    } catch (err) {
+      const code = extractStatusCode(err);
+      if (isUnsupportedGenerateContentError(err)) {
+        throw err;
+      }
+      if (code !== 400 && code !== 500) {
+        throw err;
+      }
+    }
+
+    if (officialWords.length > 0) {
+      const segments = groupWordsIntoCaptions(officialWords, params.totalDur);
+      return {
+        rawText: rawTextFromOfficial || segments.map((s) => s.text).join(" "),
+        segments,
+        timingMode: "official" as const,
+        modelUsed: GEMINI_MODELS.transcribe,
+        routeUsed: "transcribe-model" as const,
+        apiVersionUsed,
+      };
+    }
+
+    const promptText = `Transkripsikan audio ini dengan tepat${
+      params.language ? ` (bahasa utama: ${params.language})` : ""
+    }. Total durasi audio adalah ${params.totalDur.toFixed(2)} detik.
+Kembalikan HANYA JSON array berisi segmen caption berwaktu (masing-masing 3 hingga 6 kata) dengan format persis:
+[{"startSec": 0.0, "endSec": 2.1, "text": "..."}]
+Pastikan semua segmen berurutan, tidak tumpang tindih, dan berada di antara 0 dan ${params.totalDur.toFixed(2)}.`;
+
+    const resPrompt = await executeWithApiVersionRetry(
+      GEMINI_MODELS.transcribe,
+      params.apiKey,
+      (ai) =>
+        ai.models.generateContent({
+          model: GEMINI_MODELS.transcribe,
+          contents: {
+            parts: [audioPart, { text: promptText }],
+          },
+        })
+    );
+    apiVersionUsed = resPrompt.apiVersionUsed;
+    assertNotBlocked(resPrompt.data as never);
+    const raw = (resPrompt.data.text ?? "").trim();
+    const cleaned = raw.replace(/^```json\s*/i, "").replace(/```\s*$/i, "").trim();
+
+    let segments: CaptionSegment[] = [];
+    try {
+      const match = cleaned.match(/(\[[\s\S]*\])/);
+      const parsed = JSON.parse(match ? match[1] : cleaned);
+      if (Array.isArray(parsed)) {
+        segments = normalizeCaptionSegments(
+          parsed.map((s) => ({
+            startSec: Number(s?.startSec) || 0,
+            endSec: Number(s?.endSec) || params.totalDur,
+            text: String(s?.text ?? ""),
+          })),
+          params.totalDur
+        );
+      }
+    } catch {
+      const words = (raw || rawTextFromOfficial).split(/\s+/).filter(Boolean);
+      if (words.length > 0) {
+        const chunks: string[][] = [];
+        for (let i = 0; i < words.length; i += 4) {
+          chunks.push(words.slice(i, i + 4));
+        }
+        let cursor = 0;
+        const draft: CaptionSegment[] = [];
+        for (const ch of chunks) {
+          const dur = (ch.length / words.length) * params.totalDur;
+          draft.push({
+            startSec: cursor,
+            endSec: Math.min(params.totalDur, cursor + dur),
+            text: ch.join(" "),
+          });
+          cursor += dur;
+        }
+        segments = normalizeCaptionSegments(draft, params.totalDur);
+      }
+    }
+
+    return {
+      rawText: raw || rawTextFromOfficial,
+      segments,
+      timingMode: "estimated" as const,
+      modelUsed: GEMINI_MODELS.transcribe,
+      routeUsed: "transcribe-model" as const,
+      apiVersionUsed,
+    };
+  } catch (err) {
+    if (!isUnsupportedGenerateContentError(err)) {
+      throw err;
+    }
+
+    // Fallback ke GEMINI_MODELS.text (gemini-4-hydrogen) dengan audio inline + responseSchema segmen terstruktur
+    const fallbackPrompt = `Dengarkan audio ini dan transkripsikan secara akurat${
+      params.language ? ` dalam bahasa ${params.language}` : ""
+    }. Total durasi audio adalah ${params.totalDur.toFixed(2)} detik.
+Bagi transkripsi menjadi segmen caption berurutan (3–6 kata per segmen) dalam rentang waktu 0 sampai ${params.totalDur.toFixed(2)} detik.`;
+
+    const { data: fallbackResp, apiVersionUsed } = await executeWithApiVersionRetry(
+      GEMINI_MODELS.text,
+      params.apiKey,
+      (ai) =>
+        ai.models.generateContent({
+          model: GEMINI_MODELS.text,
+          contents: {
+            parts: [audioPart, { text: fallbackPrompt }],
+          },
+          config: {
+            responseMimeType: "application/json",
+            responseSchema: {
+              type: Type.OBJECT,
+              properties: {
+                segments: {
+                  type: Type.ARRAY,
+                  items: {
+                    type: Type.OBJECT,
+                    properties: {
+                      startSec: { type: Type.NUMBER },
+                      endSec: { type: Type.NUMBER },
+                      text: { type: Type.STRING },
+                    },
+                    required: ["startSec", "endSec", "text"],
+                  },
+                },
+              },
+              required: ["segments"],
+            },
+          },
+        })
+    );
+
+    assertNotBlocked(fallbackResp as never);
+    const raw = (fallbackResp.text ?? "").trim();
+    const cleaned = raw.replace(/^```json\s*/i, "").replace(/```\s*$/i, "").trim();
+    let segments: CaptionSegment[] = [];
+    try {
+      const parsed = JSON.parse(cleaned) as {
+        segments?: Array<{ startSec?: unknown; endSec?: unknown; text?: unknown }>;
+      };
+      if (Array.isArray(parsed?.segments)) {
+        segments = normalizeCaptionSegments(
+          parsed.segments.map((s) => ({
+            startSec: Number(s?.startSec) || 0,
+            endSec: Number(s?.endSec) || params.totalDur,
+            text: String(s?.text ?? ""),
+          })),
+          params.totalDur
+        );
+      }
+    } catch {
+      const words = raw.split(/\s+/).filter(Boolean);
+      if (words.length > 0) {
+        const chunks: string[][] = [];
+        for (let i = 0; i < words.length; i += 4) {
+          chunks.push(words.slice(i, i + 4));
+        }
+        let cursor = 0;
+        const draft: CaptionSegment[] = [];
+        for (const ch of chunks) {
+          const dur = (ch.length / words.length) * params.totalDur;
+          draft.push({
+            startSec: cursor,
+            endSec: Math.min(params.totalDur, cursor + dur),
+            text: ch.join(" "),
+          });
+          cursor += dur;
+        }
+        segments = normalizeCaptionSegments(draft, params.totalDur);
+      }
+    }
+
+    return {
+      rawText: segments.map((s) => s.text).join(" ") || raw,
+      segments,
+      timingMode: "estimated" as const,
+      modelUsed: GEMINI_MODELS.text,
+      routeUsed: "fallback-text-audio" as const,
+      apiVersionUsed,
+    };
+  }
+}
+
 app.get("/api/ai/status", (_req: Request, res: Response) => {
   const hasEnvKey = Boolean(process.env.GEMINI_API_KEY?.trim());
-  const requiresPin = Boolean(process.env.APP_ACCESS_PIN?.trim());
   res.json({
     hasEnvKey,
-    requiresPin,
+    defaultApiVersion: DEFAULT_GEMINI_API_VERSION,
     models: GEMINI_MODELS,
   });
 });
@@ -852,52 +1243,94 @@ app.post("/api/ai/text", async (req: Request, res: Response) => {
       return;
     }
 
-    const result = await withKeyFallback(req, async (apiKey) => {
-      const ai = createStandardClient(apiKey);
-      const config: Record<string, unknown> = {
-        responseMimeType: "application/json",
-      };
-      if (systemInstruction) {
-        config.systemInstruction = systemInstruction;
-      }
-      if (responseSchema) {
-        config.responseSchema = responseSchema;
-      }
-      if (lowThinking) {
-        config.thinkingConfig = { thinkingLevel: ThinkingLevel.LOW };
-      }
+    const config: Record<string, unknown> = {
+      responseMimeType: "application/json",
+    };
+    if (systemInstruction) {
+      config.systemInstruction = systemInstruction;
+    }
+    if (responseSchema) {
+      config.responseSchema = responseSchema;
+    }
+    if (lowThinking) {
+      config.thinkingConfig = { thinkingLevel: ThinkingLevel.LOW };
+    }
 
-      const chosenTextModel = resolveModelChoice(req, "text", GEMINI_MODELS.text);
-      const response = await ai.models.generateContent({
-        model: chosenTextModel,
-        contents: prompt,
+    const requestedModel = resolveModelChoice(req, "text", GEMINI_MODELS.text);
+
+    const result = await withKeyFallback(req, async (apiKey) => {
+      const execResult = await runTextWithRetriesAndFallback({
+        apiKey,
+        requestedModel,
+        prompt,
         config,
+        req,
       });
 
+      const response = execResult.response;
       assertNotBlocked(response as never);
-      const rawText = (response.text ?? "{}").trim();
+
+      const finishReason = response.candidates?.[0]?.finishReason || "UNKNOWN";
+      const rawText = (response.text ?? "").trim();
+
+      if (!rawText) {
+        console.log(
+          `[ai/text] model=${execResult.modelUsed} apiVersion=${execResult.apiVersionUsed} finishReason=${finishReason} textLen=0 jsonOk=false`
+        );
+        throw new EmptyModelOutputError(finishReason);
+      }
+
       const cleaned = rawText
         .replace(/^```json\s*/i, "")
         .replace(/```\s*$/i, "")
         .trim();
 
       let parsed: unknown = null;
+      let jsonOk = false;
       try {
         parsed = JSON.parse(cleaned);
+        jsonOk = parsed !== null && typeof parsed === "object";
       } catch {
         const match = cleaned.match(/([\{\[][\s\S]*[\}\]])/);
         if (match) {
-          parsed = JSON.parse(match[1]);
-        } else {
-          throw new Error("Respons AI tidak berbentuk JSON yang valid.");
+          try {
+            parsed = JSON.parse(match[1]);
+            jsonOk = parsed !== null && typeof parsed === "object";
+          } catch {
+            jsonOk = false;
+          }
         }
       }
-      return { text: cleaned, parsed };
+
+      console.log(
+        `[ai/text] model=${execResult.modelUsed} apiVersion=${execResult.apiVersionUsed} finishReason=${finishReason} textLen=${rawText.length} jsonOk=${jsonOk}`
+      );
+
+      if (!jsonOk) {
+        throw new Error("Respons AI tidak berbentuk JSON yang valid.");
+      }
+
+      return {
+        text: cleaned,
+        parsed,
+        modelUsed: execResult.modelUsed,
+        requestedModel: execResult.requestedModel,
+        fallbackUsed: execResult.fallbackUsed,
+        apiVersionUsed: execResult.apiVersionUsed,
+      };
     });
 
     res.json(result);
   } catch (err) {
-    const formatted = formatErrorMessage(err);
+    if (err instanceof EmptyModelOutputError) {
+      res.status(502).json({
+        error: err.message,
+        code: err.code,
+        finishReason: err.finishReason,
+      });
+      return;
+    }
+    const formatted = formatErrorMessage(err, "text");
     res.status(formatted.status).json({ error: formatted.message, code: formatted.code });
   }
 });
@@ -917,7 +1350,6 @@ app.post("/api/ai/image", async (req: Request, res: Response) => {
     }
 
     const result = await withKeyFallback(req, async (apiKey) => {
-      const ai = createStandardClient(apiKey);
       const parts: Array<Record<string, unknown>> = [];
 
       if (Array.isArray(referenceImages)) {
@@ -942,15 +1374,20 @@ app.post("/api/ai/image", async (req: Request, res: Response) => {
         ? GEMINI_MODELS.imageHighQuality
         : resolveModelChoice(req, "image", GEMINI_MODELS.image);
 
-      const response = await ai.models.generateContent({
-        model: chosenImageModel,
-        contents: { parts },
-        config: {
-          imageConfig: {
-            aspectRatio: aspectRatio || "16:9",
-          },
-        },
-      });
+      const { data: response, apiVersionUsed } = await executeWithApiVersionRetry(
+        chosenImageModel,
+        apiKey,
+        (ai) =>
+          ai.models.generateContent({
+            model: chosenImageModel,
+            contents: { parts },
+            config: {
+              imageConfig: {
+                aspectRatio: aspectRatio || "16:9",
+              },
+            },
+          })
+      );
 
       assertNotBlocked(response as never);
 
@@ -961,6 +1398,7 @@ app.post("/api/ai/image", async (req: Request, res: Response) => {
           return {
             data: part.inlineData.data,
             mimeType: part.inlineData.mimeType || "image/png",
+            apiVersionUsed,
           };
         }
       }
@@ -970,7 +1408,7 @@ app.post("/api/ai/image", async (req: Request, res: Response) => {
 
     res.json(result);
   } catch (err) {
-    const formatted = formatErrorMessage(err);
+    const formatted = formatErrorMessage(err, "image");
     res.status(formatted.status).json({ error: formatted.message, code: formatted.code });
   }
 });
@@ -989,20 +1427,19 @@ app.post("/api/ai/tts", async (req: Request, res: Response) => {
     }
 
     const chosenTtsModel = resolveModelChoice(req, "tts", GEMINI_MODELS.tts);
-    const result = await withKeyFallback(req, async (apiKey) => {
-      const ttsAi = createTtsClient(apiKey);
-      return await generateTtsWithFormatFallback(
-        ttsAi,
+    const result = await withKeyFallback(req, async (apiKey) =>
+      generateTtsWithFormatFallback(
+        apiKey,
         chosenTtsModel,
         text,
         voiceName || "Kore",
         stylePrompt
-      );
-    });
+      )
+    );
 
     res.json(result);
   } catch (err) {
-    const formatted = formatErrorMessage(err);
+    const formatted = formatErrorMessage(err, "tts");
     res.status(formatted.status).json({ error: formatted.message, code: formatted.code });
   }
 });
@@ -1029,7 +1466,6 @@ app.post("/api/ai/video", async (req: Request, res: Response) => {
     const resolution = quality === "draft" ? "360p" : "720p";
 
     const result = await withKeyFallback(req, async (apiKey) => {
-      const ai = createStandardClient(apiKey);
       const inputPayload = imageBase64
         ? [
             {
@@ -1044,40 +1480,48 @@ app.post("/api/ai/video", async (req: Request, res: Response) => {
           ]
         : prompt;
 
-      let interaction = await ai.interactions.create(
-        {
-          model: chosenVideoModel,
-          input: inputPayload,
-          background: false,
-          store: false,
-          stream: false,
-          response_format: {
-            type: "video",
-            aspect_ratio: validRatio,
-            duration: `${durationSec}s`,
-            resolution,
-          },
-        },
-        { timeout: 300000 }
+      const { data: finalInteraction, apiVersionUsed } = await executeWithApiVersionRetry(
+        chosenVideoModel,
+        apiKey,
+        async (ai) => {
+          let interaction = await ai.interactions.create(
+            {
+              model: chosenVideoModel,
+              input: inputPayload,
+              background: false,
+              store: false,
+              stream: false,
+              response_format: {
+                type: "video",
+                aspect_ratio: validRatio,
+                duration: `${durationSec}s`,
+                resolution,
+              },
+            },
+            { timeout: 300000 }
+          );
+
+          let pollCount = 0;
+          while (
+            interaction.id &&
+            (interaction.status === "in_progress" || interaction.status === "requires_action") &&
+            pollCount < 30
+          ) {
+            pollCount += 1;
+            await new Promise((r) => setTimeout(r, 4000));
+            interaction = await ai.interactions.get(interaction.id);
+          }
+          return interaction;
+        }
       );
 
-      let pollCount = 0;
-      while (
-        interaction.id &&
-        (interaction.status === "in_progress" || interaction.status === "requires_action") &&
-        pollCount < 30
-      ) {
-        pollCount += 1;
-        await new Promise((r) => setTimeout(r, 4000));
-        interaction = await ai.interactions.get(interaction.id);
-      }
-
-      const videoPart = interaction.output_video;
+      const videoPart = finalInteraction.output_video;
       if (videoPart?.data) {
         return {
           data: videoPart.data,
           mimeType: videoPart.mime_type || "video/mp4",
           usedAspectRatio: validRatio,
+          apiVersionUsed,
         };
       }
       if (videoPart?.uri) {
@@ -1092,6 +1536,7 @@ app.post("/api/ai/video", async (req: Request, res: Response) => {
           data: Buffer.from(arrBuf).toString("base64"),
           mimeType: videoPart.mime_type || "video/mp4",
           usedAspectRatio: validRatio,
+          apiVersionUsed,
         };
       }
 
@@ -1100,7 +1545,7 @@ app.post("/api/ai/video", async (req: Request, res: Response) => {
 
     res.json(result);
   } catch (err) {
-    const formatted = formatErrorMessage(err);
+    const formatted = formatErrorMessage(err, "video");
     const unavailable =
       formatted.status === 404 ||
       formatted.status === 403 ||
@@ -1133,123 +1578,19 @@ app.post("/api/ai/transcribe", async (req: Request, res: Response) => {
 
     const totalDur = Math.max(0.5, Number(durationSec) || 10);
 
-    const result = await withKeyFallback(req, async (apiKey) => {
-      const ai = createStandardClient(apiKey);
-      const audioPart = {
-        inlineData: {
-          mimeType: mimeType || "audio/wav",
-          data: audioBase64,
-        },
-      };
-
-      // Try official wordTimestamp config first when supported by Gemini API
-      let officialWords: Array<{ word: string; startSec: number; endSec: number }> = [];
-      let rawTextFromOfficial = "";
-      try {
-        const officialResponse = await ai.models.generateContent({
-          model: GEMINI_MODELS.transcribe,
-          contents: {
-            parts: [
-              audioPart,
-              {
-                text: language
-                  ? `Transkripsikan audio ini dalam bahasa ${language}.`
-                  : "Transkripsikan audio ini secara akurat.",
-              },
-            ],
-          },
-          config: {
-            audioTranscriptionConfig: {
-              wordTimestamp: true,
-              mode: AudioTranscriptionConfigMode.VERBATIM,
-            },
-          },
-        });
-        assertNotBlocked(officialResponse as never);
-        rawTextFromOfficial = (officialResponse.text ?? "").trim();
-        officialWords = extractOfficialWords(officialResponse);
-      } catch (err) {
-        const code = extractStatusCode(err);
-        // Only fall back when the config field is rejected (400/500), otherwise propagate quota/auth/block
-        if (code !== 400 && code !== 500) {
-          throw err;
-        }
-      }
-
-      if (officialWords.length > 0) {
-        const segments = groupWordsIntoCaptions(officialWords, totalDur);
-        return {
-          rawText: rawTextFromOfficial || segments.map((s) => s.text).join(" "),
-          segments,
-          timingMode: "official" as const,
-        };
-      }
-
-      // Prompt fallback with strict monotonic/overlap normalization
-      const promptText = `Transkripsikan audio ini dengan tepat${
-        language ? ` (bahasa utama: ${language})` : ""
-      }. Total durasi audio adalah ${totalDur.toFixed(2)} detik.
-Kembalikan HANYA JSON array berisi segmen caption berwaktu (masing-masing 3 hingga 6 kata) dengan format persis:
-[{"startSec": 0.0, "endSec": 2.1, "text": "..."}]
-Pastikan semua segmen berurutan, tidak tumpang tindih, dan berada di antara 0 dan ${totalDur.toFixed(2)}.`;
-
-      const response = await ai.models.generateContent({
-        model: GEMINI_MODELS.transcribe,
-        contents: {
-          parts: [audioPart, { text: promptText }],
-        },
-      });
-
-      assertNotBlocked(response as never);
-      const raw = (response.text ?? "").trim();
-      const cleaned = raw.replace(/^```json\s*/i, "").replace(/```\s*$/i, "").trim();
-
-      let segments: CaptionSegment[] = [];
-      try {
-        const match = cleaned.match(/(\[[\s\S]*\])/);
-        const parsed = JSON.parse(match ? match[1] : cleaned);
-        if (Array.isArray(parsed)) {
-          segments = normalizeCaptionSegments(
-            parsed.map((s) => ({
-              startSec: Number(s?.startSec) || 0,
-              endSec: Number(s?.endSec) || totalDur,
-              text: String(s?.text ?? ""),
-            })),
-            totalDur
-          );
-        }
-      } catch {
-        const words = (raw || rawTextFromOfficial).split(/\s+/).filter(Boolean);
-        if (words.length > 0) {
-          const chunks: string[][] = [];
-          for (let i = 0; i < words.length; i += 4) {
-            chunks.push(words.slice(i, i + 4));
-          }
-          let cursor = 0;
-          const draft: CaptionSegment[] = [];
-          for (const ch of chunks) {
-            const dur = (ch.length / words.length) * totalDur;
-            draft.push({
-              startSec: cursor,
-              endSec: Math.min(totalDur, cursor + dur),
-              text: ch.join(" "),
-            });
-            cursor += dur;
-          }
-          segments = normalizeCaptionSegments(draft, totalDur);
-        }
-      }
-
-      return {
-        rawText: raw || rawTextFromOfficial,
-        segments,
-        timingMode: "estimated" as const,
-      };
-    });
+    const result = await withKeyFallback(req, async (apiKey) =>
+      runTranscriptionWithFallback({
+        apiKey,
+        audioBase64,
+        mimeType: mimeType || "audio/wav",
+        totalDur,
+        language,
+      })
+    );
 
     res.json(result);
   } catch (err) {
-    const formatted = formatErrorMessage(err);
+    const formatted = formatErrorMessage(err, "transcribe");
     res.status(formatted.status).json({ error: formatted.message, code: formatted.code });
   }
 });
@@ -1267,34 +1608,39 @@ app.post("/api/ai/agent", async (req: Request, res: Response) => {
       return;
     }
 
-    const result = await withKeyFallback(req, async (apiKey) => {
-      const ai = createStandardClient(apiKey);
-      const config: Record<string, unknown> = {};
-      if (systemInstruction) {
-        config.systemInstruction = systemInstruction;
-      }
-      if (Array.isArray(functionDeclarations) && functionDeclarations.length > 0) {
-        config.tools = [{ functionDeclarations }];
-      }
+    const chosenTextModel = resolveModelChoice(req, "text", GEMINI_MODELS.text);
+    const config: Record<string, unknown> = {};
+    if (systemInstruction) {
+      config.systemInstruction = systemInstruction;
+    }
+    if (Array.isArray(functionDeclarations) && functionDeclarations.length > 0) {
+      config.tools = [{ functionDeclarations }];
+    }
 
-      const chosenTextModel = resolveModelChoice(req, "text", GEMINI_MODELS.text);
-      const response = await ai.models.generateContent({
-        model: chosenTextModel,
-        contents: contents as never,
-        config,
-      });
+    const result = await withKeyFallback(req, async (apiKey) => {
+      const { data: response, apiVersionUsed } = await executeWithApiVersionRetry(
+        chosenTextModel,
+        apiKey,
+        (ai) =>
+          ai.models.generateContent({
+            model: chosenTextModel,
+            contents: contents as never,
+            config,
+          })
+      );
 
       assertNotBlocked(response as never);
       return {
         candidateContent: response.candidates?.[0]?.content ?? null,
         text: response.text ?? "",
         functionCalls: response.functionCalls ?? [],
+        apiVersionUsed,
       };
     });
 
     res.json(result);
   } catch (err) {
-    const formatted = formatErrorMessage(err);
+    const formatted = formatErrorMessage(err, "agent");
     res.status(formatted.status).json({ error: formatted.message, code: formatted.code });
   }
 });
@@ -1478,7 +1824,13 @@ app.post("/api/ai/test", async (req: Request, res: Response) => {
     }
   };
 
-  type TestEntry = { model: string; ok: boolean | null; message: string };
+  type TestEntry = {
+    model: string;
+    ok: boolean | null;
+    message: string;
+    apiVersionUsed?: GeminiApiVersion;
+    routeUsed?: string;
+  };
   const results: Record<"text" | "image" | "tts" | "transcribe" | "video", TestEntry> = {
     text: { model: textModel, ok: false, message: "Belum diuji" },
     image: { model: imageModel, ok: false, message: "Belum diuji" },
@@ -1491,123 +1843,168 @@ app.post("/api/ai/test", async (req: Request, res: Response) => {
 
   const tasks: Array<Promise<void>> = [
     runWithKey(async (apiKey) => {
-      const ai = createStandardClient(apiKey);
-      const r = await ai.models.generateContent({
-        model: textModel,
-        contents: 'Balas persis {"ok":true}',
-        config: { responseMimeType: "application/json" },
-      });
+      const { data: r, apiVersionUsed } = await executeWithApiVersionRetry(
+        textModel,
+        apiKey,
+        (ai) =>
+          ai.models.generateContent({
+            model: textModel,
+            contents: 'Balas persis {"ok":true}',
+            config: { responseMimeType: "application/json" },
+          })
+      );
       if (r.text) {
-        results.text = { model: textModel, ok: true, message: "Terhubung & siap digunakan" };
+        results.text = {
+          model: textModel,
+          ok: true,
+          message: "Terhubung & siap digunakan",
+          apiVersionUsed,
+        };
       } else {
         throw new Error("Respons teks kosong");
       }
     }).catch((err) => {
-      const f = formatErrorMessage(err);
-      results.text = { model: textModel, ok: false, message: f.message };
+      const f = formatErrorMessage(err, "text");
+      results.text = {
+        model: textModel,
+        ok: false,
+        message: f.message,
+        apiVersionUsed: modelApiVersionCache.get(textModel) ?? DEFAULT_GEMINI_API_VERSION,
+      };
     }),
 
     runWithKey(async (apiKey) => {
-      const ai = createStandardClient(apiKey);
-      const r = await ai.models.generateContent({
-        model: imageModel,
-        contents: "Minimalist solid blue square icon on white background, no text.",
-        config: { imageConfig: { aspectRatio: "1:1" } },
-      });
+      const { data: r, apiVersionUsed } = await executeWithApiVersionRetry(
+        imageModel,
+        apiKey,
+        (ai) =>
+          ai.models.generateContent({
+            model: imageModel,
+            contents: "Minimalist solid blue square icon on white background, no text.",
+            config: { imageConfig: { aspectRatio: "1:1" } },
+          })
+      );
       const hasImg = (r.candidates?.[0]?.content?.parts ?? []).some((p) => p.inlineData?.data);
       if (hasImg) {
-        results.image = { model: imageModel, ok: true, message: "Terhubung & siap digunakan" };
+        results.image = {
+          model: imageModel,
+          ok: true,
+          message: "Terhubung & siap digunakan",
+          apiVersionUsed,
+        };
       } else {
         throw new Error("Tidak ada gambar yang dihasilkan");
       }
     }).catch((err) => {
-      const f = formatErrorMessage(err);
-      results.image = { model: imageModel, ok: false, message: f.message };
+      const f = formatErrorMessage(err, "image");
+      results.image = {
+        model: imageModel,
+        ok: false,
+        message: f.message,
+        apiVersionUsed: modelApiVersionCache.get(imageModel) ?? DEFAULT_GEMINI_API_VERSION,
+      };
     }),
 
     runWithKey(async (apiKey) => {
-      const ttsAi = createTtsClient(apiKey);
-      const ttsOut = await generateTtsWithFormatFallback(ttsAi, ttsModel, "Tes suara", "Kore");
+      const ttsOut = await generateTtsWithFormatFallback(apiKey, ttsModel, "Tes suara", "Kore");
       if (ttsOut.pcmBase64) {
-        results.tts = { model: ttsModel, ok: true, message: "Terhubung & siap digunakan" };
+        results.tts = {
+          model: ttsModel,
+          ok: true,
+          message: "Terhubung & siap digunakan",
+          apiVersionUsed: ttsOut.apiVersionUsed,
+        };
       } else {
         throw new Error("Tidak ada data audio yang dihasilkan");
       }
     }).catch((err) => {
-      const f = formatErrorMessage(err);
-      results.tts = { model: ttsModel, ok: false, message: f.message };
+      const f = formatErrorMessage(err, "tts");
+      results.tts = {
+        model: ttsModel,
+        ok: false,
+        message: f.message,
+        apiVersionUsed: modelApiVersionCache.get(ttsModel) ?? DEFAULT_GEMINI_API_VERSION,
+      };
     }),
 
     runWithKey(async (apiKey) => {
-      const ai = createStandardClient(apiKey);
       const silentWav = createSilentWavBase64(1, 16000);
-      const r = await ai.models.generateContent({
-        model: transcribeModel,
-        contents: {
-          parts: [
-            { inlineData: { mimeType: "audio/wav", data: silentWav } },
-            { text: "Transkripsikan audio ini (bila senyap balas teks singkat atau kosong)." },
-          ],
-        },
+      const tr = await runTranscriptionWithFallback({
+        apiKey,
+        audioBase64: silentWav,
+        mimeType: "audio/wav",
+        totalDur: 1,
+        language: "Bahasa Indonesia",
       });
-      assertNotBlocked(r as never);
-      if (r.candidates && r.candidates.length > 0) {
-        results.transcribe = { model: transcribeModel, ok: true, message: "Terhubung & siap digunakan" };
-      } else {
-        throw new Error("Model transkripsi tidak mengembalikan kandidat respons");
-      }
+      results.transcribe = {
+        model: tr.modelUsed,
+        ok: true,
+        message:
+          tr.routeUsed === "fallback-text-audio"
+            ? "Terhubung via fallback audio teks"
+            : "Terhubung & siap digunakan",
+        apiVersionUsed: tr.apiVersionUsed,
+        routeUsed: tr.routeUsed,
+      };
     }).catch((err) => {
-      const f = formatErrorMessage(err);
-      results.transcribe = { model: transcribeModel, ok: false, message: f.message };
+      const f = formatErrorMessage(err, "transcribe");
+      results.transcribe = {
+        model: transcribeModel,
+        ok: false,
+        message: f.message,
+        apiVersionUsed: modelApiVersionCache.get(transcribeModel) ?? DEFAULT_GEMINI_API_VERSION,
+      };
     }),
   ];
 
   if (includeVideo) {
     tasks.push(
       runWithKey(async (apiKey) => {
-        const ai = createStandardClient(apiKey);
-        const interaction = await ai.interactions.create(
-          {
-            model: videoModel,
-            input: "Simple slow moving abstract blue light wave.",
-            background: false,
-            store: false,
-            stream: false,
-            response_format: {
-              type: "video",
-              aspect_ratio: "16:9",
-              duration: "4s",
-              resolution: "360p",
-            },
-          },
-          { timeout: 120000 }
+        const { data: interaction, apiVersionUsed } = await executeWithApiVersionRetry(
+          videoModel,
+          apiKey,
+          (ai) =>
+            ai.interactions.create(
+              {
+                model: videoModel,
+                input: "Simple slow moving abstract blue light wave.",
+                background: false,
+                store: false,
+                stream: false,
+                response_format: {
+                  type: "video",
+                  aspect_ratio: "16:9",
+                  duration: "4s",
+                  resolution: "360p",
+                },
+              },
+              { timeout: 120000 }
+            )
         );
         if (interaction.output_video?.data || interaction.output_video?.uri) {
-          results.video = { model: videoModel, ok: true, message: "Terhubung & siap digunakan" };
+          results.video = {
+            model: videoModel,
+            ok: true,
+            message: "Terhubung & siap digunakan",
+            apiVersionUsed,
+          };
         } else {
           throw new Error("Output video tidak tersedia");
         }
       }).catch((err) => {
-        const f = formatErrorMessage(err);
-        results.video = { model: videoModel, ok: false, message: f.message };
+        const f = formatErrorMessage(err, "video");
+        results.video = {
+          model: videoModel,
+          ok: false,
+          message: f.message,
+          apiVersionUsed: modelApiVersionCache.get(videoModel) ?? DEFAULT_GEMINI_API_VERSION,
+        };
       })
     );
   }
 
   await Promise.all(tasks);
   res.json({ results });
-});
-
-app.get("/api/ai/status", (_req: Request, res: Response) => {
-  const envKey = process.env.GEMINI_API_KEY?.trim() || "";
-  const hasEnvKey = Boolean(envKey);
-  const requiresPin = Boolean(process.env.APP_ACCESS_PIN?.trim());
-  res.json({
-    hasEnvKey,
-    requiresPin,
-    pinProtected: requiresPin,
-    models: GEMINI_MODELS,
-  });
 });
 
 // Express error handling middleware for malformed JSON and unexpected server errors

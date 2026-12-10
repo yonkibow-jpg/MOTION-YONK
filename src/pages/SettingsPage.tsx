@@ -13,15 +13,23 @@ import {
   HardDrive,
   KeyRound,
   Loader2,
-  Lock,
   MinusCircle,
   ShieldCheck,
+  Sparkles,
   Trash2,
   Upload,
   XCircle,
 } from "lucide-react";
 import { GEMINI_MODELS, MODEL_CHOICES } from "../config/models";
-import { ConnectionTestResult, getAiStatus, testAiConnections } from "../lib/ai";
+import {
+  ConnectionTestResult,
+  generateImage,
+  generateJsonText,
+  generateTts,
+  getAiStatus,
+  getErrorDetail,
+  testAiConnections,
+} from "../lib/ai";
 import {
   BackupInspection,
   clearAllLocalData,
@@ -36,11 +44,6 @@ import { DEFAULT_SESSION_COST_LIMIT, resetSessionUsage } from "../lib/usage";
 
 export function SettingsPage() {
   const [hasEnvKey, setHasEnvKey] = useState<boolean | null>(null);
-  const [requiresPin, setRequiresPin] = useState(false);
-
-  const [appPin, setAppPin] = useState("");
-  const [showPin, setShowPin] = useState(false);
-  const [pinSavedNotice, setPinSavedNotice] = useState(false);
 
   const [backupKey, setBackupKey] = useState("");
   const [showKey, setShowKey] = useState(false);
@@ -62,6 +65,31 @@ export function SettingsPage() {
   const [testing, setTesting] = useState(false);
   const [testError, setTestError] = useState("");
   const [testResult, setTestResult] = useState<ConnectionTestResult | null>(null);
+
+  type MiniStepStatus = "idle" | "running" | "ok" | "error";
+  const [systemTesting, setSystemTesting] = useState(false);
+  const [systemTestState, setSystemTestState] = useState<{
+    text: {
+      status: MiniStepStatus;
+      message: string;
+      detail?: string;
+      fallbackNotice?: string;
+      preview?: { title: string; items: string[] };
+    };
+    image: {
+      status: MiniStepStatus;
+      message: string;
+      detail?: string;
+      imageUrl?: string;
+    };
+    tts: {
+      status: MiniStepStatus;
+      message: string;
+      detail?: string;
+      audioUrl?: string;
+      durationSec?: number;
+    };
+  } | null>(null);
 
   const [storageInfo, setStorageInfo] = useState<{
     usedMb: number;
@@ -99,10 +127,9 @@ export function SettingsPage() {
   useEffect(() => {
     let active = true;
     async function load() {
-      const [status, storedPin, storedKey, storedLimit, mText, mImg, mTts, mVid] =
+      const [status, storedKey, storedLimit, mText, mImg, mTts, mVid] =
         await Promise.all([
-          getAiStatus().catch(() => ({ hasEnvKey: false, requiresPin: false })),
-          getSetting("appAccessPin"),
+          getAiStatus().catch(() => ({ hasEnvKey: false })),
           getSetting("backupApiKey"),
           getSetting("sessionCostLimit"),
           getSetting("model_text"),
@@ -112,8 +139,6 @@ export function SettingsPage() {
         ]);
       if (!active) return;
       setHasEnvKey(status.hasEnvKey);
-      setRequiresPin(Boolean(status.requiresPin));
-      setAppPin(storedPin);
       setBackupKey(storedKey);
       if (storedLimit === "unlimited") {
         setSessionCostLimitInput("");
@@ -134,12 +159,16 @@ export function SettingsPage() {
     };
   }, []);
 
-  const handleSavePin = async (e: FormEvent) => {
-    e.preventDefault();
-    await saveSetting("appAccessPin", appPin.trim());
-    setPinSavedNotice(true);
-    setTimeout(() => setPinSavedNotice(false), 2500);
-  };
+  useEffect(() => {
+    return () => {
+      if (systemTestState?.image.imageUrl) {
+        URL.revokeObjectURL(systemTestState.image.imageUrl);
+      }
+      if (systemTestState?.tts.audioUrl) {
+        URL.revokeObjectURL(systemTestState.tts.audioUrl);
+      }
+    };
+  }, [systemTestState?.image.imageUrl, systemTestState?.tts.audioUrl]);
 
   const handleSaveKey = async (e: FormEvent) => {
     e.preventDefault();
@@ -191,7 +220,6 @@ export function SettingsPage() {
     setTestError("");
     try {
       await Promise.all([
-        saveSetting("appAccessPin", appPin.trim()),
         saveSetting("backupApiKey", backupKey.trim()),
         saveSetting("model_text", textModel),
         saveSetting("model_image", imageModel),
@@ -206,6 +234,163 @@ export function SettingsPage() {
       );
     } finally {
       setTesting(false);
+    }
+  };
+
+  const handleRunSystemMiniTest = async () => {
+    if (systemTestState?.image.imageUrl) {
+      URL.revokeObjectURL(systemTestState.image.imageUrl);
+    }
+    if (systemTestState?.tts.audioUrl) {
+      URL.revokeObjectURL(systemTestState.tts.audioUrl);
+    }
+
+    setSystemTesting(true);
+    setSystemTestState({
+      text: { status: "running", message: "Menguji JSON teks terstruktur..." },
+      image: { status: "idle", message: "Menunggu giliran..." },
+      tts: { status: "idle", message: "Menunggu giliran..." },
+    });
+
+    try {
+      await Promise.all([
+        saveSetting("backupApiKey", backupKey.trim()),
+        saveSetting("model_text", textModel),
+        saveSetting("model_image", imageModel),
+        saveSetting("model_tts", ttsModel),
+        saveSetting("model_video", videoModel),
+      ]);
+
+      // (a) 1 small JSON text call with responseSchema
+      try {
+        let fallbackNotice = "";
+        const parsed = await generateJsonText<{ title?: string; items?: unknown[] }>({
+          prompt: "Buat judul pendek dan 2 item tentang kopi",
+          responseSchema: {
+            type: "OBJECT",
+            properties: {
+              title: { type: "STRING" },
+              items: {
+                type: "ARRAY",
+                items: { type: "STRING" },
+              },
+            },
+            required: ["title", "items"],
+          },
+          requiredKeys: ["title", "items"],
+          onFallbackModelUsed: ({ modelUsed }) => {
+            fallbackNotice = `Memakai model cadangan: ${modelUsed}`;
+          },
+        });
+        const items = Array.isArray(parsed.items)
+          ? parsed.items.map((x) => String(x)).filter(Boolean)
+          : [];
+        const title = typeof parsed.title === "string" ? parsed.title.trim() : "";
+        if (!title || items.length === 0) {
+          throw new Error("Respons JSON tidak memuat title dan items yang valid.");
+        }
+        setSystemTestState((prev) =>
+          prev
+            ? {
+                ...prev,
+                text: {
+                  status: "ok",
+                  message: "Berhasil menerima objek JSON sesuai skema.",
+                  fallbackNotice,
+                  preview: { title, items },
+                },
+                image: { status: "running", message: "Membuat gambar 1:1..." },
+              }
+            : prev
+        );
+      } catch (err) {
+        setSystemTestState((prev) =>
+          prev
+            ? {
+                ...prev,
+                text: {
+                  status: "error",
+                  message: err instanceof Error ? err.message : "Tes teks JSON gagal.",
+                  detail: getErrorDetail(err),
+                },
+                image: { status: "running", message: "Membuat gambar 1:1..." },
+              }
+            : prev
+        );
+      }
+
+      // (b) 1 small 1:1 image call with thumbnail
+      try {
+        const { blob } = await generateImage({
+          prompt: "Minimalist coffee cup icon, flat vector illustration on warm cream background, no text",
+          aspectRatio: "1:1",
+        });
+        const imageUrl = URL.createObjectURL(blob);
+        setSystemTestState((prev) =>
+          prev
+            ? {
+                ...prev,
+                image: {
+                  status: "ok",
+                  message: `Berhasil membuat gambar 1:1 (${Math.round(blob.size / 1024)} KB).`,
+                  imageUrl,
+                },
+                tts: { status: "running", message: "Membuat suara TTS..." },
+              }
+            : prev
+        );
+      } catch (err) {
+        setSystemTestState((prev) =>
+          prev
+            ? {
+                ...prev,
+                image: {
+                  status: "error",
+                  message: err instanceof Error ? err.message : "Tes gambar gagal.",
+                  detail: getErrorDetail(err),
+                },
+                tts: { status: "running", message: "Membuat suara TTS..." },
+              }
+            : prev
+        );
+      }
+
+      // (c) 1 short TTS call with audio playback
+      try {
+        const { wavBlob, durationSec } = await generateTts({
+          text: "Tes suara MotionKu",
+          voiceName: "Kore",
+        });
+        const audioUrl = URL.createObjectURL(wavBlob);
+        setSystemTestState((prev) =>
+          prev
+            ? {
+                ...prev,
+                tts: {
+                  status: "ok",
+                  message: `Berhasil membuat audio TTS (${durationSec.toFixed(1)} detik).`,
+                  audioUrl,
+                  durationSec,
+                },
+              }
+            : prev
+        );
+      } catch (err) {
+        setSystemTestState((prev) =>
+          prev
+            ? {
+                ...prev,
+                tts: {
+                  status: "error",
+                  message: err instanceof Error ? err.message : "Tes TTS gagal.",
+                  detail: getErrorDetail(err),
+                },
+              }
+            : prev
+        );
+      }
+    } finally {
+      setSystemTesting(false);
     }
   };
 
@@ -284,7 +469,6 @@ export function SettingsPage() {
     try {
       await clearAllLocalData();
       resetSessionUsage();
-      setAppPin("");
       setBackupKey("");
       setSessionCostLimitInput(String(DEFAULT_SESSION_COST_LIMIT));
       setTextModel(GEMINI_MODELS.text);
@@ -292,6 +476,7 @@ export function SettingsPage() {
       setTtsModel(GEMINI_MODELS.tts);
       setVideoModel(GEMINI_MODELS.video);
       setTestResult(null);
+      setSystemTestState(null);
       setRestoreResult(null);
       setBackupNotice("");
       setConfirmClearOpen(false);
@@ -310,7 +495,7 @@ export function SettingsPage() {
           Pengaturan
         </h1>
         <p className="mt-1 text-sm text-zinc-400">
-          Kelola keamanan PIN akses, kunci API, batas biaya sesi, pilihan model Gemini, cadangan ZIP, dan data penyimpanan lokal.
+          Kelola kunci API, batas biaya sesi, pilihan model Gemini, uji sistem, cadangan ZIP, dan data penyimpanan lokal.
         </p>
       </div>
 
@@ -601,7 +786,7 @@ export function SettingsPage() {
             <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
-                disabled={testing}
+                disabled={testing || systemTesting}
                 onClick={handleTestConnection}
                 className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-medium bg-white/8 text-zinc-100 hover:bg-white/14 disabled:opacity-50 whitespace-nowrap shrink-0"
               >
@@ -617,6 +802,20 @@ export function SettingsPage() {
                       : "Menguji 4 model..."
                     : "Tes koneksi"}
                 </span>
+              </button>
+
+              <button
+                type="button"
+                disabled={testing || systemTesting}
+                onClick={handleRunSystemMiniTest}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-medium bg-white/8 text-zinc-100 hover:bg-white/14 disabled:opacity-50 whitespace-nowrap shrink-0"
+              >
+                {systemTesting ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Sparkles className="w-3.5 h-3.5 text-emerald-400" />
+                )}
+                <span>{systemTesting ? "Menguji sistem..." : "Uji sistem (kecil)"}</span>
               </button>
 
               <button
@@ -674,8 +873,18 @@ export function SettingsPage() {
                         <XCircle className="w-4 h-4 text-rose-400 shrink-0" />
                       )}
                     </div>
-                    <div className="font-mono text-[11px] text-zinc-400">
-                      {entry.model}
+                    <div className="font-mono text-[11px] text-zinc-400 flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                      <span>{entry.model}</span>
+                      {entry.apiVersionUsed && (
+                        <span className="text-zinc-300">
+                          versi API: {entry.apiVersionUsed}
+                        </span>
+                      )}
+                      {entry.routeUsed && (
+                        <span className="text-amber-300">
+                          rute: {entry.routeUsed}
+                        </span>
+                      )}
                     </div>
                     <p
                       className={
@@ -691,6 +900,163 @@ export function SettingsPage() {
                   </div>
                 );
               })}
+            </div>
+          </div>
+        )}
+
+        {systemTestState && (
+          <div className="rounded-xl bg-[#090B0F] border border-white/8 p-4 space-y-3">
+            <div className="text-xs font-semibold text-zinc-200">
+              Hasil Uji Sistem Kecil (End-to-End)
+            </div>
+
+            <div className="space-y-2.5 text-xs">
+              {/* Step (a): JSON Text */}
+              <div className="rounded-lg border border-white/8 bg-[#11141B] p-3 space-y-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-semibold text-zinc-100">
+                    1. Teks JSON + responseSchema
+                  </span>
+                  {systemTestState.text.status === "running" ? (
+                    <Loader2 className="w-4 h-4 animate-spin text-blue-400 shrink-0" />
+                  ) : systemTestState.text.status === "ok" ? (
+                    <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+                  ) : systemTestState.text.status === "error" ? (
+                    <XCircle className="w-4 h-4 text-rose-400 shrink-0" />
+                  ) : (
+                    <MinusCircle className="w-4 h-4 text-zinc-500 shrink-0" />
+                  )}
+                </div>
+                <p
+                  className={
+                    systemTestState.text.status === "ok"
+                      ? "text-emerald-300"
+                      : systemTestState.text.status === "error"
+                      ? "text-rose-300"
+                      : "text-zinc-400"
+                  }
+                >
+                  {systemTestState.text.message}
+                </p>
+                {systemTestState.text.fallbackNotice && (
+                  <p className="text-amber-300">
+                    {systemTestState.text.fallbackNotice}
+                  </p>
+                )}
+                {systemTestState.text.preview && (
+                  <div className="rounded bg-[#090B0F] border border-white/8 p-2.5 space-y-1 text-zinc-200">
+                    <div className="font-semibold">
+                      {systemTestState.text.preview.title}
+                    </div>
+                    <ul className="list-disc list-inside text-zinc-400 space-y-0.5">
+                      {systemTestState.text.preview.items.map((item, idx) => (
+                        <li key={idx}>{item}</li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+                {systemTestState.text.detail && (
+                  <details className="text-rose-200/80">
+                    <summary className="cursor-pointer select-none">Detail teknis</summary>
+                    <pre className="mt-1 whitespace-pre-wrap font-mono text-[11px] bg-black/30 rounded p-2 overflow-x-auto">
+                      {systemTestState.text.detail}
+                    </pre>
+                  </details>
+                )}
+              </div>
+
+              {/* Step (b): Small 1:1 Image */}
+              <div className="rounded-lg border border-white/8 bg-[#11141B] p-3 space-y-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-semibold text-zinc-100">2. Gambar 1:1</span>
+                  {systemTestState.image.status === "running" ? (
+                    <Loader2 className="w-4 h-4 animate-spin text-blue-400 shrink-0" />
+                  ) : systemTestState.image.status === "ok" ? (
+                    <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+                  ) : systemTestState.image.status === "error" ? (
+                    <XCircle className="w-4 h-4 text-rose-400 shrink-0" />
+                  ) : (
+                    <MinusCircle className="w-4 h-4 text-zinc-500 shrink-0" />
+                  )}
+                </div>
+                <p
+                  className={
+                    systemTestState.image.status === "ok"
+                      ? "text-emerald-300"
+                      : systemTestState.image.status === "error"
+                      ? "text-rose-300"
+                      : "text-zinc-400"
+                  }
+                >
+                  {systemTestState.image.message}
+                </p>
+                {systemTestState.image.imageUrl && (
+                  <img
+                    src={systemTestState.image.imageUrl}
+                    alt="Pratinjau gambar uji sistem"
+                    className="w-24 h-24 rounded-lg border border-white/10 object-cover bg-black"
+                  />
+                )}
+                {systemTestState.image.detail && (
+                  <details className="text-rose-200/80">
+                    <summary className="cursor-pointer select-none">Detail teknis</summary>
+                    <pre className="mt-1 whitespace-pre-wrap font-mono text-[11px] bg-black/30 rounded p-2 overflow-x-auto">
+                      {systemTestState.image.detail}
+                    </pre>
+                  </details>
+                )}
+              </div>
+
+              {/* Step (c): Short TTS */}
+              <div className="rounded-lg border border-white/8 bg-[#11141B] p-3 space-y-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-semibold text-zinc-100">
+                    3. Suara TTS ("Tes suara MotionKu")
+                  </span>
+                  {systemTestState.tts.status === "running" ? (
+                    <Loader2 className="w-4 h-4 animate-spin text-blue-400 shrink-0" />
+                  ) : systemTestState.tts.status === "ok" ? (
+                    <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+                  ) : systemTestState.tts.status === "error" ? (
+                    <XCircle className="w-4 h-4 text-rose-400 shrink-0" />
+                  ) : (
+                    <MinusCircle className="w-4 h-4 text-zinc-500 shrink-0" />
+                  )}
+                </div>
+                <p
+                  className={
+                    systemTestState.tts.status === "ok"
+                      ? "text-emerald-300"
+                      : systemTestState.tts.status === "error"
+                      ? "text-rose-300"
+                      : "text-zinc-400"
+                  }
+                >
+                  {systemTestState.tts.message}
+                </p>
+                {systemTestState.tts.audioUrl && (
+                  <div className="flex flex-wrap items-center gap-3 pt-1">
+                    <audio
+                      controls
+                      src={systemTestState.tts.audioUrl}
+                      className="h-8 max-w-full"
+                    />
+                    {typeof systemTestState.tts.durationSec === "number" && (
+                      <span className="font-mono text-zinc-300">
+                        Durasi: {systemTestState.tts.durationSec.toFixed(1)} dtk
+                      </span>
+                    )}
+                  </div>
+                )}
+                {systemTestState.tts.detail && (
+                  <details className="text-rose-200/80">
+                    <summary className="cursor-pointer select-none">Detail teknis</summary>
+                    <pre className="mt-1 whitespace-pre-wrap font-mono text-[11px] bg-black/30 rounded p-2 overflow-x-auto">
+                      {systemTestState.tts.detail}
+                    </pre>
+                  </details>
+                )}
+              </div>
             </div>
           </div>
         )}
