@@ -3,23 +3,38 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useState } from "react";
+import { lazy, Suspense, useState } from "react";
 import { Menu, X } from "lucide-react";
 import { AppRoute, Sidebar } from "./components/Sidebar";
 import { StudioErrorBoundary } from "./components/StudioErrorBoundary";
 import { StoryStudioPage } from "./pages/StoryStudioPage";
-import { NarratedVideoPage } from "./pages/NarratedVideoPage";
-import { StoryboardPage } from "./pages/StoryboardPage";
-import { ComicPage } from "./pages/ComicPage";
-import { SeriesPage } from "./pages/SeriesPage";
-import { MediaStudioPage } from "./pages/MediaStudioPage";
-import { LibraryPage } from "./pages/LibraryPage";
-import { SettingsPage } from "./pages/SettingsPage";
 import { getProject, saveProject, ToolKind } from "./lib/store";
 import {
   BridgeMediaPayload,
   createMediaStudioProjectFromBridge,
 } from "./lib/mediaStudioUtils";
+
+const NarratedVideoPage = lazy(() =>
+  import("./pages/NarratedVideoPage").then((m) => ({ default: m.NarratedVideoPage }))
+);
+const StoryboardPage = lazy(() =>
+  import("./pages/StoryboardPage").then((m) => ({ default: m.StoryboardPage }))
+);
+const ComicPage = lazy(() =>
+  import("./pages/ComicPage").then((m) => ({ default: m.ComicPage }))
+);
+const SeriesPage = lazy(() =>
+  import("./pages/SeriesPage").then((m) => ({ default: m.SeriesPage }))
+);
+const MediaStudioPage = lazy(() =>
+  import("./pages/MediaStudioPage").then((m) => ({ default: m.MediaStudioPage }))
+);
+const LibraryPage = lazy(() =>
+  import("./pages/LibraryPage").then((m) => ({ default: m.LibraryPage }))
+);
+const SettingsPage = lazy(() =>
+  import("./pages/SettingsPage").then((m) => ({ default: m.SettingsPage }))
+);
 
 export default function App() {
   const [route, setRoute] = useState<AppRoute>("story-studio");
@@ -96,38 +111,46 @@ export default function App() {
 
       <main className="flex-1 min-w-0 px-5 py-6 md:px-10 md:py-8">
         <StudioErrorBoundary routeKey={route}>
-          {route === "story-studio" && (
-            <StoryStudioPage
-              onNavigate={navigate}
-              onOpenProject={handleOpenProject}
-            />
-          )}
-          {route === "narrated-video" && (
-            <NarratedVideoPage onSendToMediaStudio={handleSendToMediaStudio} />
-          )}
-          {route === "storyboard" && (
-            <StoryboardPage onSendToMediaStudio={handleSendToMediaStudio} />
-          )}
-          {route === "comic" && (
-            <ComicPage onSendToMediaStudio={handleSendToMediaStudio} />
-          )}
-          {route === "series" && (
-            <SeriesPage
-              initialProjectId={pendingSeriesProjectId}
-              onConsumeInitialProject={() => setPendingSeriesProjectId(null)}
-              onSendToMediaStudio={handleSendToMediaStudio}
-            />
-          )}
-          {route === "media-studio" && (
-            <MediaStudioPage
-              initialProjectId={pendingMediaProjectId}
-              onConsumeInitialProject={() => setPendingMediaProjectId(null)}
-            />
-          )}
-          {route === "pustaka" && (
-            <LibraryPage onSendToMediaStudio={handleSendToMediaStudio} />
-          )}
-          {route === "pengaturan" && <SettingsPage />}
+          <Suspense
+            fallback={
+              <div className="py-12 text-center text-sm text-zinc-400">
+                Memuat halaman...
+              </div>
+            }
+          >
+            {route === "story-studio" && (
+              <StoryStudioPage
+                onNavigate={navigate}
+                onOpenProject={handleOpenProject}
+              />
+            )}
+            {route === "narrated-video" && (
+              <NarratedVideoPage onSendToMediaStudio={handleSendToMediaStudio} />
+            )}
+            {route === "storyboard" && (
+              <StoryboardPage onSendToMediaStudio={handleSendToMediaStudio} />
+            )}
+            {route === "comic" && (
+              <ComicPage onSendToMediaStudio={handleSendToMediaStudio} />
+            )}
+            {route === "series" && (
+              <SeriesPage
+                initialProjectId={pendingSeriesProjectId}
+                onConsumeInitialProject={() => setPendingSeriesProjectId(null)}
+                onSendToMediaStudio={handleSendToMediaStudio}
+              />
+            )}
+            {route === "media-studio" && (
+              <MediaStudioPage
+                initialProjectId={pendingMediaProjectId}
+                onConsumeInitialProject={() => setPendingMediaProjectId(null)}
+              />
+            )}
+            {route === "pustaka" && (
+              <LibraryPage onSendToMediaStudio={handleSendToMediaStudio} />
+            )}
+            {route === "pengaturan" && <SettingsPage />}
+          </Suspense>
         </StudioErrorBoundary>
       </main>
     </div>

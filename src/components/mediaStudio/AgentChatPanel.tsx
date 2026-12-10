@@ -194,13 +194,24 @@ export function AgentChatPanel({
                     <div className="flex items-center justify-between gap-2">
                       <span className="inline-flex items-center gap-1 font-mono text-zinc-200">
                         <Wrench className="w-3 h-3 text-blue-400" />
-                        <span>{st.toolName}</span>
+                        <span>
+                          {typeof st.stepNumber === "number" ? `#${st.stepNumber} ` : ""}
+                          {st.toolName}
+                        </span>
                       </span>
-                      {st.ok ? (
-                        <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-                      ) : (
-                        <XCircle className="w-3.5 h-3.5 text-rose-400 shrink-0" />
-                      )}
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        {(typeof st.videoAiCount === "number" ||
+                          typeof st.mediaGenCount === "number") && (
+                          <span className="text-[10px] font-mono text-zinc-500">
+                            V:{st.videoAiCount ?? 0}/4 · M:{st.mediaGenCount ?? 0}/12
+                          </span>
+                        )}
+                        {st.ok ? (
+                          <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                        ) : (
+                          <XCircle className="w-3.5 h-3.5 text-rose-400 shrink-0" />
+                        )}
+                      </div>
                     </div>
                     <p className="text-zinc-400">{st.resultSummary}</p>
                   </div>

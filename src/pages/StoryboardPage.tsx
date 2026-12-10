@@ -1,5 +1,4 @@
 import { ChangeEvent, useEffect, useRef, useState } from "react";
-import JSZip from "jszip";
 import {
   AlertTriangle,
   Archive,
@@ -33,10 +32,12 @@ import {
   ReferenceImageInput,
 } from "../lib/ai";
 import {
+  checkSessionCostLimit,
   CostEstimate,
   estimateStoryboardFramesCost,
   estimateStoryboardVideoCost,
   estimateTextPlanCost,
+  SessionCostLimitCheck,
 } from "../lib/cost";
 import { QueueItemState, QueueTask, runQueue } from "../lib/queue";
 import {
@@ -148,6 +149,7 @@ export function StoryboardPage({ onSendToMediaStudio }: StoryboardPageProps) {
 
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [pendingEstimate, setPendingEstimate] = useState<CostEstimate | null>(null);
+  const [pendingLimitCheck, setPendingLimitCheck] = useState<SessionCostLimitCheck | null>(null);
   const [pendingAction, setPendingAction] = useState<"frames" | "video" | null>(null);
 
   const [queueItems, setQueueItems] = useState<QueueItemState[]>([]);
@@ -170,6 +172,7 @@ export function StoryboardPage({ onSendToMediaStudio }: StoryboardPageProps) {
   const [aiVideoUnavailableMsg, setAiVideoUnavailableMsg] = useState("");
   const [renderProgress, setRenderProgress] = useState<RenderProgress | null>(null);
   const [finalVideoBlob, setFinalVideoBlob] = useState<Blob | null>(null);
+  const [tabInterrupted, setTabInterrupted] = useState(false);
 
   useEffect(() => {
     let active = true;
@@ -471,16 +474,18 @@ Jika cerita tidak memiliki tokoh manusia/makhluk khusus (misalnya murni foto pro
     return saveAssetBlob(blob, "image");
   };
 
-  const handleRequestGenerateAllFrames = () => {
+  const handleRequestGenerateAllFrames = async () => {
     const missingChars = state.characters.filter((c) => !c.sheetAssetId).length;
     const missingFrames = state.frames.filter((f) => !f.imageAssetId).length;
     const charCount = missingChars > 0 ? missingChars : state.characters.length;
     const frameCount = missingFrames > 0 ? missingFrames : state.frames.length;
 
     const est = estimateStoryboardFramesCost(charCount, frameCount);
+    const limitCheck = await checkSessionCostLimit(est.score);
     setPendingEstimate(est);
+    setPendingLimitCheck(limitCheck);
     setPendingAction("frames");
-    if (est.requiresConfirmation) {
+    if (est.requiresConfirmation || limitCheck.exceeded) {
       setConfirmOpen(true);
     } else {
       executeGenerateCharactersAndFrames(missingChars > 0 || missingFrames > 0);
@@ -677,6 +682,7 @@ Jika cerita tidak memiliki tokoh manusia/makhluk khusus (misalnya murni foto pro
   const handleDownloadAllZip = async () => {
     setZipping(true);
     try {
+      const JSZip = (await import("jszip")).default;
       const zip = new JSZip();
       for (let i = 0; i < state.characters.length; i++) {
         const ch = state.characters[i];
@@ -720,10 +726,12 @@ Jika cerita tidak memiliki tokoh manusia/makhluk khusus (misalnya murni foto pro
     e.target.value = "";
   };
 
-  const handleRequestBuildVideo = () => {
+  const handleRequestBuildVideo = async () => {
     const est = estimateStoryboardVideoCost(state.frames.length, state.videoMode);
-    if (est.requiresConfirmation) {
+    const limitCheck = await checkSessionCostLimit(est.score);
+    if (est.requiresConfirmation || limitCheck.exceeded) {
       setPendingEstimate(est);
+      setPendingLimitCheck(limitCheck);
       setPendingAction("video");
       setConfirmOpen(true);
     } else {
@@ -735,6 +743,7 @@ Jika cerita tidak memiliki tokoh manusia/makhluk khusus (misalnya murni foto pro
     setConfirmOpen(false);
     setVideoError("");
     setAiVideoUnavailableMsg("");
+    setTabInterrupted(false);
     const controller = new AbortController();
     abortRef.current = controller;
     setIsBuildingVideo(true);
@@ -752,6 +761,9 @@ Jika cerita tidak memiliki tokoh manusia/makhluk khusus (misalnya murni foto pro
             tasks.push({
               id: taskId,
               label: `Klip Video AI Frame ${i + 1}`,
+              maxRetries: 1,
+              noRetryOn429: true,
+              retryDelayMs: 5000,
               run: async (sig) => {
                 if (!fr.imageAssetId) {
                   throw new Error(`Frame ${i + 1} belum memiliki gambar.`);
@@ -783,7 +795,7 @@ Jika cerita tidak memiliki tokoh manusia/makhluk khusus (misalnya murni foto pro
         if (tasks.length > 0) {
           const res = await runQueue(tasks, {
             concurrency: 2,
-            maxRetries: 2,
+            maxRetries: 1,
             signal: controller.signal,
             onStateChange: (items) => setVideoQueueItems(items),
           });
@@ -858,6 +870,7 @@ Jika cerita tidak memiliki tokoh manusia/makhluk khusus (misalnya murni foto pro
 
       const finalId = await saveAssetBlob(output.blob, "video");
       setFinalVideoBlob(output.blob);
+      setTabInterrupted(Boolean(output.tabInterrupted));
       setState((p) => ({
         ...p,
         finalVideoAssetId: finalId,
@@ -1842,7 +1855,8 @@ Jika cerita tidak memiliki tokoh manusia/makhluk khusus (misalnya murni foto pro
               </button>
             </div>
             <p className="text-xs text-zinc-400">
-              Catatan: Perakitan video akhir berjalan di browser dengan kecepatan sekitar real-time.
+              <span className="text-amber-300 font-medium">Biarkan tab ini terlihat sampai render selesai.</span>{" "}
+              Perakitan video akhir berjalan di browser dengan kecepatan sekitar real-time.
             </p>
           </div>
 
@@ -1864,6 +1878,11 @@ Jika cerita tidak memiliki tokoh manusia/makhluk khusus (misalnya murni foto pro
 
           {renderProgress && isBuildingVideo && (
             <div className="rounded-xl bg-[#11141B] border border-blue-500/30 p-4 space-y-2">
+              {renderProgress.tabInterrupted && (
+                <div className="rounded-lg bg-amber-500/15 border border-amber-500/35 px-3 py-2 text-xs font-medium text-amber-200">
+                  Render sempat terhenti karena tab disembunyikan. Biarkan tab ini terlihat sampai render selesai.
+                </div>
+              )}
               <div className="flex items-center justify-between gap-3">
                 <div className="flex items-center gap-2 text-sm font-medium text-zinc-100">
                   <Loader2 className="w-4 h-4 text-blue-400 animate-spin" />
@@ -1929,6 +1948,7 @@ Jika cerita tidak memiliki tokoh manusia/makhluk khusus (misalnya murni foto pro
               extension={state.finalVideoExt ?? "webm"}
               durationSec={state.finalVideoDurationSec ?? 0}
               aspectRatio={state.format}
+              tabInterrupted={tabInterrupted}
               onSaveToLibrary={handleSaveToLibrary}
               onConvertedMp4={async (mp4Blob) => {
                 const assetId = await saveAssetBlob(mp4Blob, "video");
@@ -2039,6 +2059,7 @@ Jika cerita tidak memiliki tokoh manusia/makhluk khusus (misalnya murni foto pro
       <ConfirmCost
         open={confirmOpen}
         estimate={pendingEstimate}
+        limitCheck={pendingLimitCheck}
         warningText={
           pendingAction === "video"
             ? "Pembuatan Video AI menggunakan model video per frame dengan biaya jauh lebih tinggi daripada gambar diam."

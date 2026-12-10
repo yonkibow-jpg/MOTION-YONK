@@ -1,7 +1,16 @@
-import { useState } from "react";
-import { BookmarkPlus, Check, Download, Film, Loader2, Wand2 } from "lucide-react";
+import { useRef, useState } from "react";
+import {
+  AlertTriangle,
+  BookmarkPlus,
+  Check,
+  Download,
+  Film,
+  Loader2,
+  Wand2,
+  XCircle,
+} from "lucide-react";
 import { BlobVideo } from "./BlobMedia";
-import { convertWebmToMp4 } from "../../lib/assembler";
+import { convertWebmToMp4, estimateMp4ConvertSeconds } from "../../lib/assembler";
 
 interface VideoResultPanelProps {
   title: string;
@@ -9,6 +18,7 @@ interface VideoResultPanelProps {
   extension: "mp4" | "webm";
   durationSec: number;
   aspectRatio: string;
+  tabInterrupted?: boolean;
   onSaveToLibrary: (blob: Blob, ext: "mp4" | "webm") => Promise<void>;
   onConvertedMp4?: (mp4Blob: Blob) => void;
   onSendToMediaStudio?: () => Promise<void> | void;
@@ -20,6 +30,7 @@ export function VideoResultPanel({
   extension,
   durationSec,
   aspectRatio,
+  tabInterrupted,
   onSaveToLibrary,
   onConvertedMp4,
   onSendToMediaStudio,
@@ -30,12 +41,15 @@ export function VideoResultPanel({
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
   const [sendingStudio, setSendingStudio] = useState(false);
+  const convertAbortRef = useRef<AbortController | null>(null);
 
   const safeFileBase =
     (title || "motionku-video")
       .toLowerCase()
       .replace(/[^a-z0-9-_]+/gi, "-")
       .replace(/^-|-$/g, "") || "motionku-video";
+
+  const estSeconds = estimateMp4ConvertSeconds(durationSec);
 
   const handleDownload = () => {
     const url = URL.createObjectURL(videoBlob);
@@ -47,24 +61,38 @@ export function VideoResultPanel({
   };
 
   const handleConvert = async () => {
+    const ctrl = new AbortController();
+    convertAbortRef.current = ctrl;
     setConverting(true);
     setConvertPct(0);
     setConvertError("");
     try {
-      const mp4 = await convertWebmToMp4(videoBlob, (r) =>
-        setConvertPct(Math.round(r * 100))
+      const mp4 = await convertWebmToMp4(
+        videoBlob,
+        (r) => setConvertPct(Math.round(r * 100)),
+        ctrl.signal
       );
       onConvertedMp4?.(mp4);
       setSaved(false);
     } catch (err) {
-      setConvertError(
-        err instanceof Error
-          ? `Gagal mengonversi ke MP4: ${err.message}`
-          : "Gagal mengonversi WebM ke MP4."
-      );
+      if (err instanceof DOMException && err.name === "AbortError") {
+        setConvertError(
+          "Konversi ke MP4 dibatalkan. Berkas WebM asli tetap bisa diunduh lewat tombol 'Unduh WEBM'."
+        );
+      } else {
+        const msg = err instanceof Error ? err.message : "Gagal mengonversi WebM ke MP4.";
+        setConvertError(
+          `Gagal mengonversi ke MP4: ${msg}. Anda tetap bisa mengunduh berkas WebM asli.`
+        );
+      }
     } finally {
+      convertAbortRef.current = null;
       setConverting(false);
     }
+  };
+
+  const handleCancelConvert = () => {
+    convertAbortRef.current?.abort();
   };
 
   const handleSave = async () => {
@@ -79,6 +107,18 @@ export function VideoResultPanel({
 
   return (
     <div className="rounded-xl bg-[#11141B] border border-white/10 p-5 space-y-4">
+      {tabInterrupted && (
+        <div className="rounded-xl bg-amber-500/15 border border-amber-500/40 px-4 py-3 flex items-start gap-2.5 text-sm text-amber-200">
+          <AlertTriangle className="w-5 h-5 text-amber-400 shrink-0 mt-0.5" />
+          <div>
+            <p className="font-semibold">Render sempat terhenti karena tab disembunyikan</p>
+            <p className="text-xs text-amber-200/80 mt-0.5">
+              Periksa pratinjau video di bawah. Jika ada bagian yang kurang pas, ulangi render dan biarkan tab ini tetap terlihat sampai selesai.
+            </p>
+          </div>
+        </div>
+      )}
+
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h3 className="text-base font-semibold text-zinc-50 flex items-center gap-2">
@@ -100,20 +140,32 @@ export function VideoResultPanel({
             <span>Unduh {extension.toUpperCase()}</span>
           </button>
 
-          {extension === "webm" && (
+          {extension === "webm" && !converting && (
             <button
               type="button"
-              disabled={converting}
               onClick={handleConvert}
-              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-sm font-medium bg-white/8 text-zinc-100 hover:bg-white/14 disabled:opacity-50 transition-colors whitespace-nowrap shrink-0"
+              title={`Perkiraan waktu konversi: ~${estSeconds} detik`}
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-sm font-medium bg-white/8 text-zinc-100 hover:bg-white/14 transition-colors whitespace-nowrap shrink-0"
             >
-              {converting && <Loader2 className="w-4 h-4 animate-spin" />}
-              <span>
-                {converting
-                  ? `Mengonversi MP4 (${convertPct}%)`
-                  : "Konversi ke MP4"}
-              </span>
+              <span>Konversi ke MP4 (~{estSeconds} dtk)</span>
             </button>
+          )}
+
+          {extension === "webm" && converting && (
+            <>
+              <span className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-sm font-medium bg-white/8 text-zinc-200 whitespace-nowrap shrink-0">
+                <Loader2 className="w-4 h-4 animate-spin text-blue-400" />
+                <span>Mengonversi MP4 ({convertPct}%)</span>
+              </span>
+              <button
+                type="button"
+                onClick={handleCancelConvert}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-sm font-medium bg-rose-500/15 text-rose-300 border border-rose-500/30 hover:bg-rose-500/25 transition-colors whitespace-nowrap shrink-0"
+              >
+                <XCircle className="w-4 h-4" />
+                <span>Batalkan konversi</span>
+              </button>
+            </>
           )}
 
           <button
@@ -160,9 +212,18 @@ export function VideoResultPanel({
       </div>
 
       {convertError && (
-        <p className="text-xs text-rose-400 bg-rose-500/10 border border-rose-500/20 rounded-lg px-3 py-2">
-          {convertError}
-        </p>
+        <div className="text-xs text-rose-300 bg-rose-500/10 border border-rose-500/25 rounded-lg px-3 py-2.5 flex flex-wrap items-center justify-between gap-2">
+          <span>{convertError}</span>
+          {extension === "webm" && (
+            <button
+              type="button"
+              onClick={handleDownload}
+              className="px-2.5 py-1 rounded bg-white/10 text-zinc-100 hover:bg-white/20 font-medium whitespace-nowrap"
+            >
+              Unduh WebM asli
+            </button>
+          )}
+        </div>
       )}
 
       <div className="rounded-xl overflow-hidden bg-black border border-white/8 flex justify-center">

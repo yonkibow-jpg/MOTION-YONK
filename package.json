@@ -5,13 +5,19 @@
   "type": "module",
   "scripts": {
     "dev": "tsx server.ts",
-    "start": "node server.ts",
-    "build": "vite build",
+    "start": "NODE_ENV=production node dist/server.cjs",
+    "copy:ffmpeg": "node -e \"const fs=require('fs'),p=require('path');fs.mkdirSync('public/ffmpeg',{recursive:true});for(const f of ['ffmpeg-core.js','ffmpeg-core.wasm'])fs.copyFileSync(p.join('node_modules/@ffmpeg/core/dist/esm',f),p.join('public/ffmpeg',f))\"",
+    "postinstall": "npm run copy:ffmpeg",
+    "build": "npm run copy:ffmpeg && vite build && esbuild server.ts --bundle --platform=node --external:vite --outfile=dist/server.cjs",
     "preview": "vite preview",
-    "clean": "rm -rf dist server.js",
+    "clean": "rm -rf dist public/ffmpeg server.js",
     "lint": "tsc --noEmit"
   },
+  "engines": {
+    "node": ">=22"
+  },
   "dependencies": {
+    "@ffmpeg/core": "^0.12.10",
     "@ffmpeg/ffmpeg": "^0.12.15",
     "@ffmpeg/util": "^0.12.2",
     "@google/genai": "^3.8.0",
@@ -32,7 +38,7 @@
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0",
     "autoprefixer": "^10.4.21",
-    "esbuild": "^0.25.0",
+    "esbuild": "^0.28.0",
     "tailwindcss": "^4.3.3",
     "tsx": "^4.21.0",
     "typescript": "^7.0.2",

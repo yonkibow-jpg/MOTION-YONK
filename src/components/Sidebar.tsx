@@ -11,7 +11,13 @@ import {
   Settings,
   Wand2,
 } from "lucide-react";
-import { SessionUsageCounts, subscribeSessionUsage } from "../lib/usage";
+import {
+  formatCostScore,
+  getSessionCostScore,
+  getTotalSessionCalls,
+  SessionUsageCounts,
+  subscribeSessionUsage,
+} from "../lib/usage";
 
 export type AppRoute =
   | "story-studio"
@@ -33,6 +39,7 @@ export function Sidebar({ currentRoute, onNavigate }: SidebarProps) {
     text: 0,
     image: 0,
     tts: 0,
+    transcribe: 0,
     video: 0,
   });
 
@@ -67,7 +74,8 @@ export function Sidebar({ currentRoute, onNavigate }: SidebarProps) {
     { id: "pengaturan", label: "Pengaturan", icon: Settings },
   ];
 
-  const totalCalls = usage.text + usage.image + usage.tts + usage.video;
+  const totalCalls = getTotalSessionCalls(usage);
+  const costScore = getSessionCostScore(usage);
 
   return (
     <aside className="w-64 shrink-0 border-r border-white/8 bg-[#0D1016] flex flex-col justify-between min-h-screen sticky top-0 h-screen">
@@ -143,14 +151,17 @@ export function Sidebar({ currentRoute, onNavigate }: SidebarProps) {
       </div>
 
       <div className="p-4 border-t border-white/8 space-y-3">
-        {/* Session AI Usage Counter */}
         <div className="rounded-xl bg-[#090B0F] border border-white/8 p-3 space-y-2">
           <div className="flex items-center justify-between text-[11px] font-medium text-zinc-300">
             <span className="inline-flex items-center gap-1.5">
               <Activity className="w-3.5 h-3.5 text-blue-400" />
-              <span>Pemakaian AI sesi ini</span>
+              <span>Pemakaian sesi ini</span>
             </span>
-            <span className="font-mono tabular-nums text-zinc-200">{totalCalls}</span>
+            <span className="font-mono tabular-nums text-zinc-200">{totalCalls} pgl</span>
+          </div>
+          <div className="flex items-center justify-between text-[11px] text-blue-300 bg-blue-500/10 rounded-md px-2 py-1">
+            <span>Skor biaya</span>
+            <span className="font-mono tabular-nums font-semibold">{formatCostScore(costScore)}</span>
           </div>
           <div className="grid grid-cols-2 gap-x-3 gap-y-1 text-[11px] text-zinc-400">
             <div className="flex justify-between">
@@ -166,7 +177,11 @@ export function Sidebar({ currentRoute, onNavigate }: SidebarProps) {
               <span className="font-mono tabular-nums text-zinc-200">{usage.tts}</span>
             </div>
             <div className="flex justify-between">
-              <span>Video</span>
+              <span>Transkrip</span>
+              <span className="font-mono tabular-nums text-zinc-200">{usage.transcribe}</span>
+            </div>
+            <div className="flex justify-between col-span-2">
+              <span>Video AI</span>
               <span className="font-mono tabular-nums text-zinc-200">{usage.video}</span>
             </div>
           </div>

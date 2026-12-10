@@ -22,10 +22,13 @@ import { NARRATION_STYLES, NARRATED_STYLES } from "../config/styles";
 import { TTS_VOICES, TtsVoiceId } from "../config/models";
 import { generateImage, generateJsonText, generateTts } from "../lib/ai";
 import {
+  checkSessionCostLimit,
   CostEstimate,
   estimateNarratedProductionCost,
   estimateTextPlanCost,
+  SessionCostLimitCheck,
 } from "../lib/cost";
+import { calculateCostScore, formatCostScore } from "../lib/usage";
 import { QueueItemState, QueueTask, runQueue } from "../lib/queue";
 import {
   pickRandomMotion,
@@ -131,6 +134,7 @@ export function NarratedVideoPage({ onSendToMediaStudio }: NarratedVideoPageProp
 
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [pendingEstimate, setPendingEstimate] = useState<CostEstimate | null>(null);
+  const [pendingLimitCheck, setPendingLimitCheck] = useState<SessionCostLimitCheck | null>(null);
 
   const [queueItems, setQueueItems] = useState<QueueItemState[]>([]);
   const [isProducing, setIsProducing] = useState(false);
@@ -140,6 +144,7 @@ export function NarratedVideoPage({ onSendToMediaStudio }: NarratedVideoPageProp
   const [renderProgress, setRenderProgress] = useState<RenderProgress | null>(null);
   const [isAssembling, setIsAssembling] = useState(false);
   const [finalVideoBlob, setFinalVideoBlob] = useState<Blob | null>(null);
+  const [tabInterrupted, setTabInterrupted] = useState(false);
   const [regeneratingSceneId, setRegeneratingSceneId] = useState<string | null>(null);
 
   // Hydrate latest project from IndexedDB
@@ -407,7 +412,7 @@ ATURAN KERAS: JANGAN mengubah, menambah, mengurangi, atau memparafrase satu kata
     return { imgCount, ttsCount, total: imgCount + ttsCount };
   };
 
-  const handleRequestRender = () => {
+  const handleRequestRender = async () => {
     const valid = state.scenes.every(
       (s) => s.narration.trim().length > 0 && s.imagePrompt.trim().length > 0
     );
@@ -418,25 +423,30 @@ ATURAN KERAS: JANGAN mengubah, menambah, mengurangi, atau memparafrase satu kata
       return;
     }
     const { imgCount, ttsCount } = countNeededCalls();
+    const score = calculateCostScore({ image: imgCount, tts: ttsCount });
     const est: CostEstimate =
       imgCount + ttsCount === 0
         ? {
             totalCalls: 0,
-            label: "Rakit ulang video (0 panggilan AI)",
+            score: 0,
+            label: "Rakit ulang video (0 panggilan AI · skor biaya 0)",
             detail: "Semua gambar dan suara sudah tersedia, hanya merakit video lokal.",
             requiresConfirmation: false,
           }
         : {
             ...estimateNarratedProductionCost(state.scenes.length, true),
             totalCalls: imgCount + ttsCount,
+            score,
             label: `Render ${imgCount} gambar + ${ttsCount} suara (~${
               imgCount + ttsCount
-            } panggilan AI)`,
+            } panggilan · skor biaya ${formatCostScore(score)})`,
             requiresConfirmation: imgCount + ttsCount > 10,
           };
 
-    if (est.requiresConfirmation) {
+    const limitCheck = await checkSessionCostLimit(est.score);
+    if (est.requiresConfirmation || limitCheck.exceeded) {
       setPendingEstimate(est);
+      setPendingLimitCheck(limitCheck);
       setConfirmOpen(true);
     } else {
       executeProduction();
@@ -448,6 +458,7 @@ ATURAN KERAS: JANGAN mengubah, menambah, mengurangi, atau memparafrase satu kata
     signal: AbortSignal
   ) => {
     setIsAssembling(true);
+    setTabInterrupted(false);
     setRenderProgress({
       progress: 0,
       elapsedSec: 0,
@@ -505,6 +516,7 @@ ATURAN KERAS: JANGAN mengubah, menambah, mengurangi, atau memparafrase satu kata
 
       const videoAssetId = await saveAssetBlob(output.blob, "video");
       setFinalVideoBlob(output.blob);
+      setTabInterrupted(Boolean(output.tabInterrupted));
       setState((prev) => ({
         ...prev,
         scenes: scenesSnapshot,
@@ -715,9 +727,10 @@ ATURAN KERAS: JANGAN mengubah, menambah, mengurangi, atau memparafrase satu kata
     const { imgCount, ttsCount } = countNeededCalls();
     const total = imgCount + ttsCount;
     if (total === 0 && state.scenes.length > 0) {
-      return "Rakit ulang video (0 panggilan AI)";
+      return "Rakit ulang video (0 panggilan AI · skor biaya 0)";
     }
-    return `Render ${imgCount} gambar + ${ttsCount} suara (~${total} panggilan AI)`;
+    const score = calculateCostScore({ image: imgCount, tts: ttsCount });
+    return `Render ${imgCount} gambar + ${ttsCount} suara (~${total} panggilan · skor biaya ${formatCostScore(score)})`;
   })();
 
   const allScenesReady =
@@ -1172,7 +1185,8 @@ ATURAN KERAS: JANGAN mengubah, menambah, mengurangi, atau memparafrase satu kata
           <p className="text-xs text-zinc-400">
             Gaya terpilih: <span className="text-zinc-200 font-medium">{selectedStyle.name}</span> · Suara:{" "}
             <span className="text-zinc-200 font-medium">{state.voiceId}</span> · Rasio:{" "}
-            <span className="text-zinc-200 font-mono">{state.orientation}</span> · Catatan: proses perakitan video berjalan sekitar real-time sesuai durasi total narasi.
+            <span className="text-zinc-200 font-mono">{state.orientation}</span> ·{" "}
+            <span className="text-amber-300 font-medium">Biarkan tab ini terlihat sampai render selesai.</span>
           </p>
 
           {queueItems.length > 0 && (
@@ -1193,6 +1207,11 @@ ATURAN KERAS: JANGAN mengubah, menambah, mengurangi, atau memparafrase satu kata
 
           {isAssembling && renderProgress && (
             <div className="rounded-xl bg-[#11141B] border border-blue-500/30 p-4 space-y-2.5">
+              {renderProgress.tabInterrupted && (
+                <div className="rounded-lg bg-amber-500/15 border border-amber-500/35 px-3 py-2 text-xs font-medium text-amber-200">
+                  Render sempat terhenti karena tab disembunyikan. Biarkan tab ini terlihat agar perakitan selesai mulus.
+                </div>
+              )}
               <div className="flex items-center justify-between gap-3">
                 <div className="flex items-center gap-2 text-sm font-medium text-zinc-100">
                   <Loader2 className="w-4 h-4 text-blue-400 animate-spin" />
@@ -1221,7 +1240,7 @@ ATURAN KERAS: JANGAN mengubah, menambah, mengurangi, atau memparafrase satu kata
                 />
               </div>
               <p className="text-xs text-zinc-400">
-                Catatan: Render video berjalan secara lokal di browser dengan kecepatan sekitar real-time.
+                Biarkan tab ini terlihat sampai render selesai (perakitan berjalan sekitar real-time di browser).
               </p>
             </div>
           )}
@@ -1248,6 +1267,7 @@ ATURAN KERAS: JANGAN mengubah, menambah, mengurangi, atau memparafrase satu kata
               extension={state.finalVideoExt ?? "webm"}
               durationSec={state.finalVideoDurationSec ?? 0}
               aspectRatio={state.orientation}
+              tabInterrupted={tabInterrupted}
               onSaveToLibrary={handleSaveToLibrary}
               onConvertedMp4={async (mp4Blob) => {
                 const assetId = await saveAssetBlob(mp4Blob, "video");
@@ -1377,6 +1397,7 @@ ATURAN KERAS: JANGAN mengubah, menambah, mengurangi, atau memparafrase satu kata
       <ConfirmCost
         open={confirmOpen}
         estimate={pendingEstimate}
+        limitCheck={pendingLimitCheck}
         onCancel={() => setConfirmOpen(false)}
         onConfirm={() => executeProduction()}
       />

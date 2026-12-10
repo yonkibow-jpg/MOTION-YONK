@@ -383,6 +383,12 @@ ${buildStateSummaryJson(proj)}`;
 
   let finalReply = "";
   const MAX_STEPS = 12;
+  const MAX_VIDEO_AI_PER_TURN = 4;
+  const MAX_MEDIA_GEN_PER_TURN = 12;
+  let videoAiCount = 0;
+  let mediaGenCount = 0;
+  let requireFreshApproval = false;
+  let reachedStepLimit = false;
 
   for (let loop = 0; loop < MAX_STEPS; loop++) {
     const res = await callAgentStep({
@@ -404,12 +410,91 @@ ${buildStateSummaryJson(proj)}`;
     const responseParts: unknown[] = [];
 
     for (const fc of res.functionCalls) {
-      if (steps.length >= MAX_STEPS) break;
-
       const args = fc.args ?? {};
       let toolResult: Record<string, unknown> = { ok: true };
       let ok = true;
       let resultSummary = "Berhasil";
+
+      if (steps.length >= MAX_STEPS) {
+        reachedStepLimit = true;
+        ok = false;
+        const reason = "Melewati batas langkah per pesan";
+        toolResult = { ok: false, skipped: true, reason };
+        resultSummary = reason;
+        steps.push({
+          id: `st_${crypto.randomUUID()}`,
+          toolName: fc.name,
+          argsSummary: JSON.stringify(args).slice(0, 100),
+          resultSummary,
+          ok,
+          stepNumber: steps.length + 1,
+          videoAiCount,
+          mediaGenCount,
+        });
+        responseParts.push({
+          functionResponse: {
+            id: fc.id,
+            name: fc.name,
+            response: toolResult,
+          },
+        });
+        continue;
+      }
+
+      if (fc.name === "generate_video" && videoAiCount >= MAX_VIDEO_AI_PER_TURN) {
+        requireFreshApproval = true;
+        ok = false;
+        const reason = `Batas maksimal ${MAX_VIDEO_AI_PER_TURN} Video AI per pesan tercapai. Tekan Setujui jika ingin melanjutkan batch berikutnya.`;
+        toolResult = { ok: false, skipped: true, reason };
+        resultSummary = reason;
+        steps.push({
+          id: `st_${crypto.randomUUID()}`,
+          toolName: fc.name,
+          argsSummary: JSON.stringify(args).slice(0, 100),
+          resultSummary,
+          ok,
+          stepNumber: steps.length + 1,
+          videoAiCount,
+          mediaGenCount,
+        });
+        responseParts.push({
+          functionResponse: {
+            id: fc.id,
+            name: fc.name,
+            response: toolResult,
+          },
+        });
+        continue;
+      }
+
+      if (
+        (fc.name === "generate_image" || fc.name === "generate_voice") &&
+        mediaGenCount >= MAX_MEDIA_GEN_PER_TURN
+      ) {
+        requireFreshApproval = true;
+        ok = false;
+        const reason = `Batas maksimal ${MAX_MEDIA_GEN_PER_TURN} gambar/suara per pesan tercapai. Tekan Setujui jika ingin melanjutkan batch berikutnya.`;
+        toolResult = { ok: false, skipped: true, reason };
+        resultSummary = reason;
+        steps.push({
+          id: `st_${crypto.randomUUID()}`,
+          toolName: fc.name,
+          argsSummary: JSON.stringify(args).slice(0, 100),
+          resultSummary,
+          ok,
+          stepNumber: steps.length + 1,
+          videoAiCount,
+          mediaGenCount,
+        });
+        responseParts.push({
+          functionResponse: {
+            id: fc.id,
+            name: fc.name,
+            response: toolResult,
+          },
+        });
+        continue;
+      }
 
       try {
         const video = getActiveVideo();
@@ -444,6 +529,7 @@ ${buildStateSummaryJson(proj)}`;
           }
 
           case "generate_image": {
+            mediaGenCount += 1;
             const rawPrompt = String(args.prompt || "");
             const styledPrompt = preset
               ? `${rawPrompt}. Style: ${preset.styleSentence}`
@@ -489,6 +575,7 @@ ${buildStateSummaryJson(proj)}`;
           }
 
           case "generate_voice": {
+            mediaGenCount += 1;
             const text = String(args.text || "");
             const voiceName = String(args.voice_name || "Kore");
             const { wavBlob, durationSec } = await generateTts({
@@ -537,6 +624,7 @@ ${buildStateSummaryJson(proj)}`;
           }
 
           case "generate_video": {
+            videoAiCount += 1;
             const rawPrompt = String(args.prompt || "");
             const styledPrompt = preset
               ? `${rawPrompt}. Style: ${preset.styleSentence}`
@@ -550,7 +638,7 @@ ${buildStateSummaryJson(proj)}`;
               }
             }
             const dur = Math.min(8, Math.max(4, Number(args.duration_sec) || 5));
-            const { blob } = await generateVideoFromImage({
+            const { blob, usedAspectRatio } = await generateVideoFromImage({
               prompt: styledPrompt,
               imageBlob: refBlob,
               aspectRatio: proj.aspectRatio,
@@ -559,6 +647,9 @@ ${buildStateSummaryJson(proj)}`;
             });
             const assetName = String(args.name || `video-${Date.now()}.mp4`);
             const asset = await ingestMediaBlobToProject(blob, assetName, "video");
+            if (usedAspectRatio !== proj.aspectRatio) {
+              asset.aspectNote = `Klip dibuat ${usedAspectRatio} lalu dipotong/dipas ke kanvas`;
+            }
             proj.mediaAssets.push(asset);
 
             if (args.add_to_vid) {
@@ -580,8 +671,15 @@ ${buildStateSummaryJson(proj)}`;
               });
               video.clips = recomputeVidSequentialStarts(video.clips);
             }
-            toolResult = { ok: true, asset_id: asset.id, duration_sec: asset.durationSec };
-            resultSummary = `Video "${asset.name}" dibuat`;
+            toolResult = {
+              ok: true,
+              asset_id: asset.id,
+              duration_sec: asset.durationSec,
+              used_aspect_ratio: usedAspectRatio,
+            };
+            resultSummary = asset.aspectNote
+              ? `Video "${asset.name}" dibuat (${asset.aspectNote})`
+              : `Video "${asset.name}" dibuat`;
             break;
           }
 
@@ -734,7 +832,7 @@ ${buildStateSummaryJson(proj)}`;
           case "set_transition": {
             const clip = video.clips.find((c) => c.id === args.clip_id);
             if (!clip) throw new Error("Klip tidak ditemukan.");
-            clip.transition = (String(args.transition || "dissolve") as TransitionType);
+            clip.transition = String(args.transition || "dissolve") as TransitionType;
             if (typeof args.duration_sec === "number") {
               clip.transitionSec = Math.max(0, Math.min(2, args.duration_sec));
             }
@@ -762,6 +860,7 @@ ${buildStateSummaryJson(proj)}`;
               throw new Error("Belum ada klip audio di jalur VOI untuk ditranskripsi.");
             }
             const generatedCaps: CaptionBlock[] = [];
+            let timingMode: "official" | "estimated" = "official";
             for (const vc of voiClips) {
               const asset = proj.mediaAssets.find((a) => a.id === vc.mediaAssetId);
               if (!asset) continue;
@@ -773,6 +872,9 @@ ${buildStateSummaryJson(proj)}`;
                 language: "Bahasa Indonesia",
                 signal: params.signal,
               });
+              if (tr.timingMode === "estimated") {
+                timingMode = "estimated";
+              }
               for (const seg of tr.segments) {
                 generatedCaps.push({
                   id: `cap_${crypto.randomUUID()}`,
@@ -783,8 +885,13 @@ ${buildStateSummaryJson(proj)}`;
               }
             }
             video.captions = generatedCaps;
-            toolResult = { ok: true, captions_added: generatedCaps.length };
-            resultSummary = `${generatedCaps.length} blok caption dibuat`;
+            video.captionTimingMode = timingMode;
+            toolResult = {
+              ok: true,
+              captions_added: generatedCaps.length,
+              timing_mode: timingMode,
+            };
+            resultSummary = `${generatedCaps.length} blok caption dibuat (${timingMode === "estimated" ? "perkiraan waktu" : "stempel waktu resmi"})`;
             break;
           }
 
@@ -811,9 +918,11 @@ ${buildStateSummaryJson(proj)}`;
         argsSummary: JSON.stringify(args).slice(0, 100),
         resultSummary,
         ok,
+        stepNumber: steps.length + 1,
+        videoAiCount,
+        mediaGenCount,
       });
 
-      // Live update UI immediately after every tool execution!
       proj = { ...proj, updatedAt: Date.now() };
       params.onProjectChange(structuredClone(proj));
 
@@ -830,19 +939,31 @@ ${buildStateSummaryJson(proj)}`;
       role: "user",
       parts: responseParts,
     });
+
+    if (reachedStepLimit || requireFreshApproval) {
+      break;
+    }
   }
 
   if (!finalReply) {
-    finalReply =
-      params.mode === "PLAN"
-        ? "Rencana sudah disiapkan. Klik Setujui jika Anda ingin saya mengeksekusinya."
-        : "Langkah pengeditan selesai dijalankan.";
+    if (requireFreshApproval) {
+      finalReply =
+        "Batas pembuatan media per pesan tercapai (maks. 4 Video AI atau 12 gambar/suara). Tekan Setujui untuk melanjutkan langkah berikutnya.";
+    } else if (reachedStepLimit) {
+      finalReply =
+        "Sebagian langkah dilewati karena melewati batas 12 langkah per pesan. Anda dapat meminta agen melanjutkan sisa pekerjaan.";
+    } else {
+      finalReply =
+        params.mode === "PLAN"
+          ? "Rencana sudah disiapkan. Klik Setujui jika Anda ingin saya mengeksekusinya."
+          : "Langkah pengeditan selesai dijalankan.";
+    }
   }
 
   return {
     project: proj,
     replyText: finalReply,
     steps,
-    showApproveBanner: params.mode === "PLAN",
+    showApproveBanner: params.mode === "PLAN" || requireFreshApproval,
   };
 }

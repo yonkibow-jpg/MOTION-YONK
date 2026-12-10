@@ -1,5 +1,4 @@
 import { useEffect, useMemo, useState } from "react";
-import JSZip from "jszip";
 import {
   Archive,
   BookOpen,
@@ -108,6 +107,7 @@ export function LibraryPage({ onSendToMediaStudio }: LibraryPageProps) {
     if (!chosen.length) return;
     setZipping(true);
     try {
+      const JSZip = (await import("jszip")).default;
       const zip = new JSZip();
       for (let idx = 0; idx < chosen.length; idx++) {
         const item = chosen[idx];

@@ -1,21 +1,103 @@
 import "dotenv/config";
-import express, { Request, Response } from "express";
-import path from "path";
+import crypto from "crypto";
+import dns from "dns";
+import express from "express";
+import type { NextFunction, Request, Response } from "express";
 import fs from "fs";
+import net from "net";
+import path from "path";
 import { fileURLToPath } from "url";
-import { GoogleGenAI, ThinkingLevel } from "@google/genai";
+import { AudioTranscriptionConfigMode, GoogleGenAI, ThinkingLevel } from "@google/genai";
 import { GEMINI_MODELS, MODEL_CHOICES } from "./src/config/models.ts";
 
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
+const currentDir =
+  typeof __dirname === "string"
+    ? __dirname
+    : path.dirname(fileURLToPath(import.meta.url));
+
+const distPath =
+  path.basename(currentDir) === "dist"
+    ? currentDir
+    : path.resolve(currentDir, "dist");
 
 const app = express();
+app.set("trust proxy", 1);
 app.use(express.json({ limit: "60mb" }));
 
 interface ResolvedKeys {
   primary: string;
   backup?: string;
 }
+
+const RATE_LIMIT_WINDOW_MS = 60_000;
+const RATE_LIMIT_MAX_REQUESTS = 60;
+const rateLimitMap = new Map<string, { count: number; resetAt: number }>();
+
+function getClientIp(req: Request): string {
+  const ip = req.ip || req.socket.remoteAddress || "unknown";
+  return ip.trim() || "unknown";
+}
+
+function sha256Buffer(value: string): Buffer {
+  return crypto.createHash("sha256").update(value, "utf8").digest();
+}
+
+function safeCompareStrings(a: string, b: string): boolean {
+  const bufA = sha256Buffer(a);
+  const bufB = sha256Buffer(b);
+  return crypto.timingSafeEqual(bufA, bufB);
+}
+
+app.use("/api/ai", (req: Request, res: Response, next: NextFunction) => {
+  const now = Date.now();
+  const ip = getClientIp(req);
+
+  if (rateLimitMap.size > 1000) {
+    for (const [key, entry] of rateLimitMap.entries()) {
+      if (entry.resetAt <= now) {
+        rateLimitMap.delete(key);
+      }
+    }
+  }
+
+  let entry = rateLimitMap.get(ip);
+  if (!entry || entry.resetAt <= now) {
+    entry = { count: 0, resetAt: now + RATE_LIMIT_WINDOW_MS };
+    rateLimitMap.set(ip, entry);
+  }
+  entry.count += 1;
+
+  if (entry.count > RATE_LIMIT_MAX_REQUESTS) {
+    res.status(429).json({
+      error: "Terlalu banyak permintaan dari alamat IP ini (maksimal 60 per menit). Tunggu sebentar lalu coba lagi.",
+      code: "RATE_LIMITED",
+    });
+    return;
+  }
+
+  const normalizedPath = req.path.replace(/\/+$/, "") || "/";
+  if (normalizedPath === "/status") {
+    next();
+    return;
+  }
+
+  const expectedPin = process.env.APP_ACCESS_PIN?.trim() || "";
+  if (expectedPin) {
+    const providedPin =
+      typeof req.headers["x-app-pin"] === "string"
+        ? req.headers["x-app-pin"].trim()
+        : "";
+    if (!providedPin || !safeCompareStrings(expectedPin, providedPin)) {
+      res.status(401).json({
+        error: "PIN akses tidak cocok atau belum diisi. Buka halaman Pengaturan untuk mengisi PIN akses yang benar.",
+        code: "INVALID_ACCESS_PIN",
+      });
+      return;
+    }
+  }
+
+  next();
+});
 
 function resolveApiKeys(req: Request): ResolvedKeys | null {
   const envKey = process.env.GEMINI_API_KEY?.trim() || "";
@@ -59,70 +141,214 @@ function createTtsClient(apiKey: string) {
   });
 }
 
+class ContentBlockedError extends Error {
+  status = 422;
+  blockReason?: string;
+  constructor(message: string, blockReason?: string) {
+    super(message);
+    this.name = "ContentBlockedError";
+    this.blockReason = blockReason;
+  }
+}
+
+function mapGrpcOrHttpCode(code: unknown): number | null {
+  if (typeof code === "number" && Number.isFinite(code) && code >= 100 && code < 600) {
+    return code;
+  }
+  if (typeof code !== "string") return null;
+  const upper = code.trim().toUpperCase();
+  if (upper === "RESOURCE_EXHAUSTED" || upper === "TOO_MANY_REQUESTS" || upper === "429") return 429;
+  if (upper === "UNAVAILABLE" || upper === "SERVICE_UNAVAILABLE" || upper === "503") return 503;
+  if (upper === "UNAUTHENTICATED" || upper === "401") return 401;
+  if (upper === "PERMISSION_DENIED" || upper === "403") return 403;
+  if (upper === "NOT_FOUND" || upper === "404") return 404;
+  if (upper === "INVALID_ARGUMENT" || upper === "FAILED_PRECONDITION" || upper === "400") return 400;
+  return null;
+}
+
+function extractStructuredErrorInfo(err: unknown): {
+  status: number | null;
+  grpcStatus: string | null;
+  blockReason: string | null;
+} {
+  if (!err || typeof err !== "object") {
+    return { status: null, grpcStatus: null, blockReason: null };
+  }
+  const obj = err as Record<string, unknown>;
+  const nestedError =
+    obj.error && typeof obj.error === "object"
+      ? (obj.error as Record<string, unknown>)
+      : null;
+  const nestedResponse =
+    obj.response && typeof obj.response === "object"
+      ? (obj.response as Record<string, unknown>)
+      : null;
+
+  const blockReasonRaw =
+    obj.blockReason ??
+    obj.finishReason ??
+    nestedError?.blockReason ??
+    nestedError?.finishReason;
+  const blockReason = typeof blockReasonRaw === "string" ? blockReasonRaw : null;
+
+  const candidates = [
+    obj.status,
+    obj.statusCode,
+    obj.code,
+    nestedError?.status,
+    nestedError?.statusCode,
+    nestedError?.code,
+    nestedResponse?.status,
+  ];
+
+  let status: number | null = null;
+  let grpcStatus: string | null = null;
+
+  for (const cand of candidates) {
+    if (typeof cand === "string" && !grpcStatus) {
+      grpcStatus = cand.toUpperCase();
+    }
+    const mapped = mapGrpcOrHttpCode(cand);
+    if (mapped !== null) {
+      status = mapped;
+      break;
+    }
+  }
+
+  return { status, grpcStatus, blockReason };
+}
+
 function extractStatusCode(err: unknown): number {
-  if (!err || typeof err !== "object") return 500;
-  const anyErr = err as Record<string, unknown>;
-  if (typeof anyErr.status === "number") return anyErr.status;
-  if (typeof anyErr.statusCode === "number") return anyErr.statusCode;
-  const msg = String(anyErr.message ?? "");
-  if (msg.includes("429") || msg.includes("RESOURCE_EXHAUSTED")) return 429;
-  if (msg.includes("503") || msg.includes("UNAVAILABLE")) return 503;
-  if (msg.includes("403") || msg.includes("PERMISSION_DENIED")) return 403;
-  if (msg.includes("404") || msg.includes("NOT_FOUND")) return 404;
-  if (msg.includes("400") || msg.includes("INVALID_ARGUMENT") || msg.includes("API_KEY_INVALID")) {
+  if (err instanceof ContentBlockedError) return 422;
+  const structured = extractStructuredErrorInfo(err);
+  if (structured.status !== null) return structured.status;
+  if (structured.blockReason) return 422;
+
+  const msg =
+    err instanceof Error
+      ? err.message
+      : err && typeof err === "object"
+      ? String((err as Record<string, unknown>).message ?? "")
+      : String(err ?? "");
+
+  if (/\b(RESOURCE_EXHAUSTED|TOO_MANY_REQUESTS)\b/i.test(msg) || /\bstatus\s*[:=]?\s*429\b/i.test(msg) || /\bHTTP\s*429\b/i.test(msg)) {
+    return 429;
+  }
+  if (/\b(UNAVAILABLE|SERVICE_UNAVAILABLE)\b/i.test(msg) || /\bstatus\s*[:=]?\s*503\b/i.test(msg) || /\bHTTP\s*503\b/i.test(msg)) {
+    return 503;
+  }
+  if (/\b(UNAUTHENTICATED|API_KEY_INVALID)\b/i.test(msg) || /\bstatus\s*[:=]?\s*401\b/i.test(msg)) {
+    return 401;
+  }
+  if (/\b(PERMISSION_DENIED)\b/i.test(msg) || /\bstatus\s*[:=]?\s*403\b/i.test(msg) || /\bHTTP\s*403\b/i.test(msg)) {
+    return 403;
+  }
+  if (/\b(NOT_FOUND)\b/i.test(msg) || /\bstatus\s*[:=]?\s*404\b/i.test(msg) || /\bHTTP\s*404\b/i.test(msg)) {
+    return 404;
+  }
+  if (/\b(INVALID_ARGUMENT)\b/i.test(msg) || /\bstatus\s*[:=]?\s*400\b/i.test(msg) || /\bHTTP\s*400\b/i.test(msg)) {
     return 400;
   }
   return 500;
 }
 
+const SAFETY_REASONS = new Set([
+  "SAFETY",
+  "PROHIBITED_CONTENT",
+  "BLOCKLIST",
+  "SPII",
+  "IMAGE_SAFETY",
+  "RECITATION",
+  "OTHER",
+]);
+
 function formatErrorMessage(err: unknown): { message: string; status: number; code: string } {
+  const structured = extractStructuredErrorInfo(err);
   const status = extractStatusCode(err);
   const raw = err instanceof Error ? err.message : String(err ?? "Terjadi kesalahan");
-  const lower = raw.toLowerCase();
 
   if (
-    lower.includes("safety") ||
-    lower.includes("prohibited") ||
-    lower.includes("block") ||
-    lower.includes("ditolak") ||
-    status === 422
+    err instanceof ContentBlockedError ||
+    status === 422 ||
+    (structured.blockReason && SAFETY_REASONS.has(structured.blockReason.toUpperCase()))
   ) {
     return {
       status: 422,
       code: "CONTENT_BLOCKED",
-      message: raw.includes("ditolak")
+      message: raw.includes("ditolak oleh filter keamanan")
         ? raw
-        : `Konten atau prompt ditolak oleh filter keamanan model (${raw}). Coba perhalus deskripsi aksi dan hindari kata sensitif.`,
+        : `Konten atau prompt ditolak oleh filter keamanan model (${structured.blockReason || raw}). Coba perhalus deskripsi aksi dan hindari kata sensitif.`,
     };
   }
-  if (status === 429 || lower.includes("quota") || lower.includes("resource_exhausted")) {
+
+  if (status === 429 || structured.grpcStatus === "RESOURCE_EXHAUSTED") {
     return {
       status: 429,
       code: "QUOTA_EXCEEDED",
-      message: "Kuota API Gemini habis atau batas permintaan tercapai (429). Periksa kuota akun atau isi key cadangan di Pengaturan.",
+      message:
+        "Kuota API Gemini habis atau batas permintaan tercapai (429). Periksa kuota akun atau isi key cadangan di Pengaturan.",
     };
   }
-  if (status === 503) {
+
+  if (status === 503 || structured.grpcStatus === "UNAVAILABLE") {
     return {
       status: 503,
       code: "SERVICE_UNAVAILABLE",
       message: "Layanan AI sedang sibuk (503). Silakan coba lagi beberapa saat lagi.",
     };
   }
-  if (status === 403 || raw.includes("API_KEY_INVALID") || status === 401) {
+
+  if (status === 401 || status === 403 || structured.grpcStatus === "PERMISSION_DENIED" || structured.grpcStatus === "UNAUTHENTICATED") {
     return {
       status,
       code: "AUTH_ERROR",
-      message: "Kunci API Gemini tidak valid atau tidak memiliki izin untuk model ini. Periksa Secrets AI Studio atau key cadangan di Pengaturan.",
+      message:
+        "Kunci API Gemini tidak valid atau tidak memiliki izin untuk model ini. Periksa Secrets AI Studio atau key cadangan di Pengaturan.",
     };
   }
-  if (status === 404 || lower.includes("not found") || lower.includes("not supported")) {
+
+  if (status === 404 || structured.grpcStatus === "NOT_FOUND") {
     return {
       status: 404,
       code: "MODEL_UNAVAILABLE",
       message: `Model tidak tersedia pada akun ini (${raw}).`,
     };
   }
+
+  // Last-resort whole-word fallback only when structured status was 500
+  if (status === 500) {
+    if (/\b(RESOURCE_EXHAUSTED|QUOTA_EXCEEDED)\b/i.test(raw)) {
+      return {
+        status: 429,
+        code: "QUOTA_EXCEEDED",
+        message:
+          "Kuota API Gemini habis atau batas permintaan tercapai (429). Periksa kuota akun atau isi key cadangan di Pengaturan.",
+      };
+    }
+    if (/\b(SAFETY|PROHIBITED_CONTENT|IMAGE_SAFETY|BLOCKLIST|SPII)\b/i.test(raw)) {
+      return {
+        status: 422,
+        code: "CONTENT_BLOCKED",
+        message: `Konten atau prompt ditolak oleh filter keamanan model (${raw}). Coba perhalus deskripsi aksi dan hindari kata sensitif.`,
+      };
+    }
+    if (/\b(API_KEY_INVALID|PERMISSION_DENIED|UNAUTHENTICATED)\b/i.test(raw)) {
+      return {
+        status: 403,
+        code: "AUTH_ERROR",
+        message:
+          "Kunci API Gemini tidak valid atau tidak memiliki izin untuk model ini. Periksa Secrets AI Studio atau key cadangan di Pengaturan.",
+      };
+    }
+    if (/\b(NOT_FOUND|MODEL_NOT_FOUND)\b/i.test(raw)) {
+      return {
+        status: 404,
+        code: "MODEL_UNAVAILABLE",
+        message: `Model tidak tersedia pada akun ini (${raw}).`,
+      };
+    }
+  }
+
   return {
     status,
     code: "AI_ERROR",
@@ -146,14 +372,6 @@ function resolveModelChoice(
   return defaultModel;
 }
 
-class ContentBlockedError extends Error {
-  status = 422;
-  constructor(message: string) {
-    super(message);
-    this.name = "ContentBlockedError";
-  }
-}
-
 function assertNotBlocked(response: {
   promptFeedback?: { blockReason?: string; blockReasonMessage?: string };
   candidates?: Array<{ finishReason?: string }>;
@@ -161,7 +379,8 @@ function assertNotBlocked(response: {
   const blockReason = response.promptFeedback?.blockReason;
   if (blockReason) {
     throw new ContentBlockedError(
-      `Prompt ditolak oleh filter keamanan model (${blockReason}). Coba perhalus kalimat atau deskripsi visualnya.`
+      `Prompt ditolak oleh filter keamanan model (${blockReason}). Coba perhalus kalimat atau deskripsi visualnya.`,
+      blockReason
     );
   }
   const finishReason = response.candidates?.[0]?.finishReason;
@@ -172,7 +391,8 @@ function assertNotBlocked(response: {
     )
   ) {
     throw new ContentBlockedError(
-      `Hasil ditolak oleh filter keamanan model (${finishReason}). Coba perhalus deskripsi adegan dan hindari unsur sensitif.`
+      `Hasil ditolak oleh filter keamanan model (${finishReason}). Coba perhalus deskripsi adegan dan hindari unsur sensitif.`,
+      finishReason
     );
   }
 }
@@ -201,10 +421,434 @@ async function withKeyFallback<T>(
   }
 }
 
+// ---------- SSRF Validation Helpers ----------
+function isBlockedIpv4Octets(a: number, b: number, c: number, d: number): boolean {
+  if ([a, b, c, d].some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return true;
+  if (a === 0) return true; // 0.0.0.0/8
+  if (a === 10) return true; // 10.0.0.0/8
+  if (a === 100 && b >= 64 && b <= 127) return true; // 100.64.0.0/10
+  if (a === 127) return true; // 127.0.0.0/8
+  if (a === 169 && b === 254) return true; // 169.254.0.0/16
+  if (a === 172 && b >= 16 && b <= 31) return true; // 172.16.0.0/12
+  if (a === 192 && b === 168) return true; // 192.168.0.0/16
+  return false;
+}
+
+function parseIpv6Groups(ip: string): number[] | null {
+  const cleaned = ip.split("%")[0].toLowerCase();
+  const doubleColonParts = cleaned.split("::");
+  if (doubleColonParts.length > 2) return null;
+
+  const parseSegment = (segment: string): number[] | null => {
+    if (!segment) return [];
+    const tokens = segment.split(":");
+    const out: number[] = [];
+    for (let i = 0; i < tokens.length; i++) {
+      const tok = tokens[i];
+      if (tok.includes(".")) {
+        if (i !== tokens.length - 1) return null;
+        const v4 = tok.split(".").map((n) => Number(n));
+        if (v4.length !== 4 || v4.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) {
+          return null;
+        }
+        out.push((v4[0] << 8) | v4[1], (v4[2] << 8) | v4[3]);
+      } else {
+        if (!/^[0-9a-f]{1,4}$/i.test(tok)) return null;
+        out.push(parseInt(tok, 16));
+      }
+    }
+    return out;
+  };
+
+  if (doubleColonParts.length === 1) {
+    const groups = parseSegment(cleaned);
+    return groups && groups.length === 8 ? groups : null;
+  }
+
+  const left = parseSegment(doubleColonParts[0]);
+  const right = parseSegment(doubleColonParts[1]);
+  if (!left || !right) return null;
+  const missing = 8 - (left.length + right.length);
+  if (missing < 1) return null;
+  return [...left, ...new Array(missing).fill(0), ...right];
+}
+
+function isBlockedIp(rawIp: string): boolean {
+  const ip = rawIp.trim().replace(/^\[|\]$/g, "").split("%")[0].toLowerCase();
+  const kind = net.isIP(ip);
+  if (kind === 4) {
+    const parts = ip.split(".").map((n) => Number(n));
+    return parts.length !== 4 || isBlockedIpv4Octets(parts[0], parts[1], parts[2], parts[3]);
+  }
+  if (kind === 6) {
+    const groups = parseIpv6Groups(ip);
+    if (!groups) return true;
+    const allZero = groups.every((g) => g === 0);
+    if (allZero) return true; // ::
+    const isLoopback = groups.slice(0, 7).every((g) => g === 0) && groups[7] === 1;
+    if (isLoopback) return true; // ::1
+    if ((groups[0] & 0xfe00) === 0xfc00) return true; // fc00::/7
+    if ((groups[0] & 0xffc0) === 0xfe80) return true; // fe80::/10
+
+    // ::ffff:0:0/96 (IPv4-mapped IPv6) or deprecated IPv4-compatible ::w.x.y.z
+    const isMappedOrCompat =
+      groups[0] === 0 &&
+      groups[1] === 0 &&
+      groups[2] === 0 &&
+      groups[3] === 0 &&
+      groups[4] === 0 &&
+      (groups[5] === 0xffff || groups[5] === 0);
+    if (isMappedOrCompat) {
+      const a = (groups[6] >> 8) & 0xff;
+      const b = groups[6] & 0xff;
+      const c = (groups[7] >> 8) & 0xff;
+      const d = groups[7] & 0xff;
+      return isBlockedIpv4Octets(a, b, c, d);
+    }
+    return false;
+  }
+  return true;
+}
+
+class SsrfBlockedError extends Error {
+  status = 400;
+  code = "FORBIDDEN_URL";
+  constructor(message: string) {
+    super(message);
+    this.name = "SsrfBlockedError";
+  }
+}
+
+async function assertSafeExternalUrl(rawUrl: string): Promise<URL> {
+  let parsedUrl: URL;
+  try {
+    parsedUrl = new URL(rawUrl);
+  } catch {
+    const err = new Error("Format URL tidak valid.") as Error & { status?: number; code?: string };
+    err.status = 400;
+    err.code = "BAD_REQUEST";
+    throw err;
+  }
+
+  if (parsedUrl.protocol !== "http:" && parsedUrl.protocol !== "https:") {
+    const err = new Error("Hanya protokol HTTP/HTTPS yang didukung.") as Error & {
+      status?: number;
+      code?: string;
+    };
+    err.status = 400;
+    err.code = "BAD_REQUEST";
+    throw err;
+  }
+
+  const cleanHost = parsedUrl.hostname.replace(/^\[|\]$/g, "").replace(/\.+$/, "").toLowerCase();
+  if (!cleanHost) {
+    throw new SsrfBlockedError("Hostname URL tidak valid.");
+  }
+
+  if (
+    cleanHost === "localhost" ||
+    cleanHost.endsWith(".localhost") ||
+    cleanHost === "metadata.google.internal" ||
+    cleanHost.endsWith(".internal")
+  ) {
+    throw new SsrfBlockedError("URL jaringan lokal atau internal tidak diizinkan.");
+  }
+
+  if (net.isIP(cleanHost)) {
+    if (isBlockedIp(cleanHost)) {
+      throw new SsrfBlockedError("Alamat IP privat, loopback, atau link-local tidak diizinkan.");
+    }
+    return parsedUrl;
+  }
+
+  let resolved: Array<{ address: string; family: number }>;
+  try {
+    resolved = await dns.promises.lookup(cleanHost, { all: true });
+  } catch {
+    throw new SsrfBlockedError("Hostname URL tidak dapat di-resolve.");
+  }
+
+  if (!resolved || resolved.length === 0) {
+    throw new SsrfBlockedError("Hostname URL tidak memiliki alamat IP yang valid.");
+  }
+
+  for (const addr of resolved) {
+    if (isBlockedIp(addr.address)) {
+      throw new SsrfBlockedError(
+        "URL mengarah ke alamat IP privat, loopback, atau jaringan internal yang tidak diizinkan."
+      );
+    }
+  }
+
+  return parsedUrl;
+}
+
+// ---------- TTS Helpers (Point 6) ----------
+function parseWavOrRawPcm(base64Audio: string): {
+  pcmBase64: string;
+  sampleRate: number;
+  channels: number;
+  bitDepth: number;
+} {
+  const buf = Buffer.from(base64Audio, "base64");
+  const isRiff =
+    buf.length > 44 &&
+    buf.toString("ascii", 0, 4) === "RIFF" &&
+    buf.toString("ascii", 8, 12) === "WAVE";
+
+  if (isRiff) {
+    const sampleRate = buf.readUInt32LE(24) || 24000;
+    const channels = buf.readUInt16LE(22) || 1;
+    const bitDepth = buf.readUInt16LE(34) || 16;
+    let offset = 12;
+    let pcmBuffer = buf.subarray(44);
+    while (offset + 8 <= buf.length) {
+      const chunkId = buf.toString("ascii", offset, offset + 4);
+      const chunkSize = buf.readUInt32LE(offset + 4);
+      if (chunkId === "data") {
+        pcmBuffer = buf.subarray(offset + 8, offset + 8 + chunkSize);
+        break;
+      }
+      offset += 8 + chunkSize;
+    }
+    return {
+      pcmBase64: pcmBuffer.toString("base64"),
+      sampleRate,
+      channels,
+      bitDepth,
+    };
+  }
+
+  return {
+    pcmBase64: base64Audio,
+    sampleRate: 24000,
+    channels: 1,
+    bitDepth: 16,
+  };
+}
+
+async function generateTtsWithFormatFallback(
+  ttsAi: GoogleGenAI,
+  model: string,
+  text: string,
+  voiceName: string,
+  stylePrompt?: string
+) {
+  const partPayload: Record<string, unknown> = { text: text.trim() };
+  if (stylePrompt && stylePrompt.trim()) {
+    partPayload.speechMetadata = { style: stylePrompt.trim() };
+  }
+  const contents = [{ role: "user", parts: [partPayload] }];
+
+  const callWithVoiceConfig = (voiceConfig: Record<string, unknown>) =>
+    ttsAi.models.generateContent({
+      model,
+      contents: contents as never,
+      config: {
+        responseModalities: ["AUDIO"],
+        speechConfig: {
+          voiceConfig: voiceConfig as never,
+        },
+      },
+    });
+
+  let response;
+  try {
+    // Format terbaru Gemini 3.8 TTS: speechConfig.voiceConfig.voice
+    response = await callWithVoiceConfig({ voice: voiceName });
+  } catch (err) {
+    const code = extractStatusCode(err);
+    if (code === 400 || code === 500) {
+      // Cadangan sekali saja dengan format lama prebuiltVoiceConfig
+      response = await callWithVoiceConfig({
+        prebuiltVoiceConfig: { voiceName },
+      });
+    } else {
+      throw err;
+    }
+  }
+
+  assertNotBlocked(response as never);
+  const outParts = response.candidates?.[0]?.content?.parts ?? [];
+  for (const part of outParts) {
+    if (part.inlineData?.data) {
+      return parseWavOrRawPcm(part.inlineData.data);
+    }
+  }
+  throw new Error("Model TTS tidak mengembalikan data audio.");
+}
+
+// ---------- Transcription Helpers (Points 4 & 10) ----------
+interface CaptionSegment {
+  startSec: number;
+  endSec: number;
+  text: string;
+}
+
+function parseOffsetSeconds(offset: unknown): number | null {
+  if (typeof offset === "number" && Number.isFinite(offset)) return offset;
+  if (typeof offset !== "string") return null;
+  const trimmed = offset.trim().toLowerCase();
+  if (trimmed.endsWith("ms")) {
+    const v = parseFloat(trimmed.slice(0, -2));
+    return Number.isFinite(v) ? v / 1000 : null;
+  }
+  if (trimmed.endsWith("s")) {
+    const v = parseFloat(trimmed.slice(0, -1));
+    return Number.isFinite(v) ? v : null;
+  }
+  const v = parseFloat(trimmed);
+  return Number.isFinite(v) ? v : null;
+}
+
+function normalizeCaptionSegments(
+  rawSegments: CaptionSegment[],
+  totalDur: number
+): CaptionSegment[] {
+  const safeTotal = Math.max(0.5, totalDur);
+  const filtered = rawSegments
+    .filter((s) => s && typeof s.text === "string" && s.text.trim())
+    .map((s) => {
+      const start = Math.max(0, Math.min(safeTotal - 0.1, Number(s.startSec) || 0));
+      const end = Math.max(start + 0.1, Math.min(safeTotal, Number(s.endSec) || safeTotal));
+      return {
+        startSec: Number(start.toFixed(2)),
+        endSec: Number(end.toFixed(2)),
+        text: s.text.trim(),
+      };
+    })
+    .sort((a, b) => a.startSec - b.startSec);
+
+  const fixed: CaptionSegment[] = [];
+  for (let i = 0; i < filtered.length; i++) {
+    const seg = { ...filtered[i] };
+    const prev = fixed[fixed.length - 1];
+    if (prev) {
+      if (seg.startSec < prev.endSec) {
+        seg.startSec = prev.endSec;
+      }
+      if (seg.startSec >= safeTotal) {
+        // Compress slightly into remaining tail if earlier segments filled up to safeTotal
+        const shift = Math.min(0.25, prev.endSec - prev.startSec - 0.15);
+        if (shift > 0) {
+          prev.endSec = Number((prev.endSec - shift).toFixed(2));
+          seg.startSec = prev.endSec;
+        } else {
+          break;
+        }
+      }
+    }
+    if (seg.endSec <= seg.startSec) {
+      seg.endSec = Number(Math.min(safeTotal, seg.startSec + 0.4).toFixed(2));
+    }
+    seg.startSec = Number(Math.max(0, Math.min(safeTotal, seg.startSec)).toFixed(2));
+    seg.endSec = Number(Math.max(seg.startSec + 0.05, Math.min(safeTotal, seg.endSec)).toFixed(2));
+    fixed.push(seg);
+  }
+  return fixed;
+}
+
+function groupWordsIntoCaptions(
+  words: Array<{ word: string; startSec: number; endSec: number }>,
+  totalDur: number
+): CaptionSegment[] {
+  const segments: CaptionSegment[] = [];
+  let bucket: Array<{ word: string; startSec: number; endSec: number }> = [];
+
+  const flush = () => {
+    if (bucket.length === 0) return;
+    segments.push({
+      startSec: bucket[0].startSec,
+      endSec: bucket[bucket.length - 1].endSec,
+      text: bucket.map((w) => w.word).join(" "),
+    });
+    bucket = [];
+  };
+
+  for (const w of words) {
+    bucket.push(w);
+    const endsSentence = /[.!?;:]$/.test(w.word);
+    if (bucket.length >= 6 || (bucket.length >= 3 && endsSentence)) {
+      flush();
+    }
+  }
+  flush();
+  return normalizeCaptionSegments(segments, totalDur);
+}
+
+function extractOfficialWords(response: unknown): Array<{ word: string; startSec: number; endSec: number }> {
+  if (!response || typeof response !== "object") return [];
+  const r = response as Record<string, unknown>;
+  const candidate = Array.isArray(r.candidates) ? (r.candidates[0] as Record<string, unknown> | undefined) : undefined;
+
+  const candidateSources: unknown[] = [
+    r.words,
+    (r.transcription as Record<string, unknown> | undefined)?.words,
+    candidate?.words,
+    (candidate?.transcription as Record<string, unknown> | undefined)?.words,
+  ];
+
+  const parts = Array.isArray((candidate?.content as Record<string, unknown> | undefined)?.parts)
+    ? ((candidate?.content as Record<string, unknown>).parts as Array<Record<string, unknown>>)
+    : [];
+  for (const part of parts) {
+    if (Array.isArray(part.words)) candidateSources.push(part.words);
+    if (part.transcription && typeof part.transcription === "object") {
+      candidateSources.push((part.transcription as Record<string, unknown>).words);
+    }
+  }
+
+  for (const src of candidateSources) {
+    if (!Array.isArray(src) || src.length === 0) continue;
+    const mapped: Array<{ word: string; startSec: number; endSec: number }> = [];
+    for (const item of src) {
+      if (!item || typeof item !== "object") continue;
+      const w = item as Record<string, unknown>;
+      const wordText = String(w.word ?? w.text ?? "").trim();
+      const s = parseOffsetSeconds(w.startOffset ?? w.start_offset ?? w.startSec);
+      const e = parseOffsetSeconds(w.endOffset ?? w.end_offset ?? w.endSec);
+      if (wordText && s !== null && e !== null) {
+        mapped.push({
+          word: wordText,
+          startSec: Math.max(0, s),
+          endSec: Math.max(s + 0.05, e),
+        });
+      }
+    }
+    if (mapped.length > 0) return mapped;
+  }
+
+  return [];
+}
+
+function createSilentWavBase64(seconds = 1, sampleRate = 16000): string {
+  const numSamples = Math.max(1, Math.round(seconds * sampleRate));
+  const dataSize = numSamples * 2;
+  const buf = Buffer.alloc(44 + dataSize);
+  buf.write("RIFF", 0);
+  buf.writeUInt32LE(36 + dataSize, 4);
+  buf.write("WAVE", 8);
+  buf.write("fmt ", 12);
+  buf.writeUInt32LE(16, 16); // PCM chunk size
+  buf.writeUInt16LE(1, 20); // PCM format
+  buf.writeUInt16LE(1, 22); // mono
+  buf.writeUInt32LE(sampleRate, 24);
+  buf.writeUInt32LE(sampleRate * 2, 28);
+  buf.writeUInt16LE(2, 32);
+  buf.writeUInt16LE(16, 34);
+  buf.write("data", 36);
+  buf.writeUInt32LE(dataSize, 40);
+  return buf.toString("base64");
+}
+
+// ---------- Routes ----------
+
 app.get("/api/ai/status", (_req: Request, res: Response) => {
   const hasEnvKey = Boolean(process.env.GEMINI_API_KEY?.trim());
+  const requiresPin = Boolean(process.env.APP_ACCESS_PIN?.trim());
   res.json({
     hasEnvKey,
+    requiresPin,
     models: GEMINI_MODELS,
   });
 });
@@ -359,78 +1003,16 @@ app.post("/api/ai/tts", async (req: Request, res: Response) => {
       return;
     }
 
+    const chosenTtsModel = resolveModelChoice(req, "tts", GEMINI_MODELS.tts);
     const result = await withKeyFallback(req, async (apiKey) => {
       const ttsAi = createTtsClient(apiKey);
-
-      const partPayload: Record<string, unknown> = { text: text.trim() };
-      if (stylePrompt && stylePrompt.trim()) {
-        partPayload.speechMetadata = { style: stylePrompt.trim() };
-      }
-
-      const chosenTtsModel = resolveModelChoice(req, "tts", GEMINI_MODELS.tts);
-      const response = await ttsAi.models.generateContent({
-        model: chosenTtsModel,
-        contents: [
-          {
-            role: "user",
-            parts: [partPayload],
-          },
-        ],
-        config: {
-          responseModalities: ["AUDIO"],
-          speechConfig: {
-            voiceConfig: {
-              prebuiltVoiceConfig: {
-                voiceName: voiceName || "Kore",
-              },
-            },
-          },
-        },
-      });
-
-      const outParts = response.candidates?.[0]?.content?.parts ?? [];
-      for (const part of outParts) {
-        if (part.inlineData?.data) {
-          const buf = Buffer.from(part.inlineData.data, "base64");
-          const isRiff =
-            buf.length > 44 &&
-            buf.toString("ascii", 0, 4) === "RIFF" &&
-            buf.toString("ascii", 8, 12) === "WAVE";
-
-          if (isRiff) {
-            const sampleRate = buf.readUInt32LE(24) || 24000;
-            const channels = buf.readUInt16LE(22) || 1;
-            const bitDepth = buf.readUInt16LE(34) || 16;
-            // Find 'data' chunk offset safely
-            let offset = 12;
-            let pcmBuffer = buf.subarray(44);
-            while (offset + 8 <= buf.length) {
-              const chunkId = buf.toString("ascii", offset, offset + 4);
-              const chunkSize = buf.readUInt32LE(offset + 4);
-              if (chunkId === "data") {
-                pcmBuffer = buf.subarray(offset + 8, offset + 8 + chunkSize);
-                break;
-              }
-              offset += 8 + chunkSize;
-            }
-            return {
-              pcmBase64: pcmBuffer.toString("base64"),
-              sampleRate,
-              channels,
-              bitDepth,
-            };
-          }
-
-          return {
-            pcmBase64: part.inlineData.data,
-            sampleRate: 24000,
-            channels: 1,
-            bitDepth: 16,
-          };
-        }
-      }
-
-      throw new Error("Model TTS tidak mengembalikan data audio.");
+      return await generateTtsWithFormatFallback(
+        ttsAi,
+        chosenTtsModel,
+        text,
+        voiceName || "Kore",
+        stylePrompt
+      );
     });
 
     res.json(result);
@@ -494,7 +1076,6 @@ app.post("/api/ai/video", async (req: Request, res: Response) => {
         { timeout: 300000 }
       );
 
-      // Poll if backend returned a background/in_progress interaction
       let pollCount = 0;
       while (
         interaction.id &&
@@ -511,6 +1092,7 @@ app.post("/api/ai/video", async (req: Request, res: Response) => {
         return {
           data: videoPart.data,
           mimeType: videoPart.mime_type || "video/mp4",
+          usedAspectRatio: validRatio,
         };
       }
       if (videoPart?.uri) {
@@ -524,6 +1106,7 @@ app.post("/api/ai/video", async (req: Request, res: Response) => {
         return {
           data: Buffer.from(arrBuf).toString("base64"),
           mimeType: videoPart.mime_type || "video/mp4",
+          usedAspectRatio: validRatio,
         };
       }
 
@@ -536,9 +1119,8 @@ app.post("/api/ai/video", async (req: Request, res: Response) => {
     const unavailable =
       formatted.status === 404 ||
       formatted.status === 403 ||
-      formatted.message.toLowerCase().includes("not found") ||
-      formatted.message.toLowerCase().includes("unsupported") ||
-      formatted.message.toLowerCase().includes("permission");
+      formatted.code === "MODEL_UNAVAILABLE" ||
+      formatted.code === "AUTH_ERROR";
 
     res.status(formatted.status).json({
       error: unavailable
@@ -564,70 +1146,120 @@ app.post("/api/ai/transcribe", async (req: Request, res: Response) => {
       return;
     }
 
-    const totalDur = Math.max(1, Number(durationSec) || 10);
+    const totalDur = Math.max(0.5, Number(durationSec) || 10);
 
     const result = await withKeyFallback(req, async (apiKey) => {
       const ai = createStandardClient(apiKey);
+      const audioPart = {
+        inlineData: {
+          mimeType: mimeType || "audio/wav",
+          data: audioBase64,
+        },
+      };
+
+      // Try official wordTimestamp config first when supported by Gemini API
+      let officialWords: Array<{ word: string; startSec: number; endSec: number }> = [];
+      let rawTextFromOfficial = "";
+      try {
+        const officialResponse = await ai.models.generateContent({
+          model: GEMINI_MODELS.transcribe,
+          contents: {
+            parts: [
+              audioPart,
+              {
+                text: language
+                  ? `Transkripsikan audio ini dalam bahasa ${language}.`
+                  : "Transkripsikan audio ini secara akurat.",
+              },
+            ],
+          },
+          config: {
+            audioTranscriptionConfig: {
+              wordTimestamp: true,
+              mode: AudioTranscriptionConfigMode.VERBATIM,
+            },
+          },
+        });
+        assertNotBlocked(officialResponse as never);
+        rawTextFromOfficial = (officialResponse.text ?? "").trim();
+        officialWords = extractOfficialWords(officialResponse);
+      } catch (err) {
+        const code = extractStatusCode(err);
+        // Only fall back when the config field is rejected (400/500), otherwise propagate quota/auth/block
+        if (code !== 400 && code !== 500) {
+          throw err;
+        }
+      }
+
+      if (officialWords.length > 0) {
+        const segments = groupWordsIntoCaptions(officialWords, totalDur);
+        return {
+          rawText: rawTextFromOfficial || segments.map((s) => s.text).join(" "),
+          segments,
+          timingMode: "official" as const,
+        };
+      }
+
+      // Prompt fallback with strict monotonic/overlap normalization
       const promptText = `Transkripsikan audio ini dengan tepat${
         language ? ` (bahasa utama: ${language})` : ""
       }. Total durasi audio adalah ${totalDur.toFixed(2)} detik.
 Kembalikan HANYA JSON array berisi segmen caption berwaktu (masing-masing 3 hingga 6 kata) dengan format persis:
 [{"startSec": 0.0, "endSec": 2.1, "text": "..."}]
-Pastikan semua segmen berurutan dan berada di antara 0 dan ${totalDur.toFixed(2)}.`;
+Pastikan semua segmen berurutan, tidak tumpang tindih, dan berada di antara 0 dan ${totalDur.toFixed(2)}.`;
 
       const response = await ai.models.generateContent({
         model: GEMINI_MODELS.transcribe,
         contents: {
-          parts: [
-            {
-              inlineData: {
-                mimeType: mimeType || "audio/wav",
-                data: audioBase64,
-              },
-            },
-            { text: promptText },
-          ],
+          parts: [audioPart, { text: promptText }],
         },
       });
 
+      assertNotBlocked(response as never);
       const raw = (response.text ?? "").trim();
       const cleaned = raw.replace(/^```json\s*/i, "").replace(/```\s*$/i, "").trim();
 
-      let segments: Array<{ startSec: number; endSec: number; text: string }> = [];
+      let segments: CaptionSegment[] = [];
       try {
         const match = cleaned.match(/(\[[\s\S]*\])/);
         const parsed = JSON.parse(match ? match[1] : cleaned);
         if (Array.isArray(parsed)) {
-          segments = parsed
-            .filter((s) => s && typeof s.text === "string" && s.text.trim())
-            .map((s) => ({
-              startSec: Math.max(0, Number(s.startSec) || 0),
-              endSec: Math.min(totalDur, Math.max(0.2, Number(s.endSec) || totalDur)),
-              text: String(s.text).trim(),
-            }));
+          segments = normalizeCaptionSegments(
+            parsed.map((s) => ({
+              startSec: Number(s?.startSec) || 0,
+              endSec: Number(s?.endSec) || totalDur,
+              text: String(s?.text ?? ""),
+            })),
+            totalDur
+          );
         }
       } catch {
-        // If transcribe model returns plain prose, split proportionally into 4-word captions
-        const words = raw.split(/\s+/).filter(Boolean);
+        const words = (raw || rawTextFromOfficial).split(/\s+/).filter(Boolean);
         if (words.length > 0) {
           const chunks: string[][] = [];
           for (let i = 0; i < words.length; i += 4) {
             chunks.push(words.slice(i, i + 4));
           }
           let cursor = 0;
+          const draft: CaptionSegment[] = [];
           for (const ch of chunks) {
             const dur = (ch.length / words.length) * totalDur;
-            segments.push({
-              startSec: Number(cursor.toFixed(2)),
-              endSec: Number(Math.min(totalDur, cursor + dur).toFixed(2)),
+            draft.push({
+              startSec: cursor,
+              endSec: Math.min(totalDur, cursor + dur),
               text: ch.join(" "),
             });
             cursor += dur;
           }
+          segments = normalizeCaptionSegments(draft, totalDur);
         }
       }
 
-      return { rawText: raw, segments };
+      return {
+        rawText: raw || rawTextFromOfficial,
+        segments,
+        timingMode: "estimated" as const,
+      };
     });
 
     res.json(result);
@@ -667,6 +1299,7 @@ app.post("/api/ai/agent", async (req: Request, res: Response) => {
         config,
       });
 
+      assertNotBlocked(response as never);
       return {
         candidateContent: response.candidates?.[0]?.content ?? null,
         text: response.text ?? "",
@@ -682,6 +1315,11 @@ app.post("/api/ai/agent", async (req: Request, res: Response) => {
 });
 
 app.post("/api/ai/fetch-url", async (req: Request, res: Response) => {
+  const MAX_BYTES = 30 * 1024 * 1024;
+  const MAX_REDIRECTS = 3;
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), 15_000);
+
   try {
     const { url } = req.body as { url?: string };
     if (!url || typeof url !== "string") {
@@ -689,58 +1327,135 @@ app.post("/api/ai/fetch-url", async (req: Request, res: Response) => {
       return;
     }
 
-    let parsedUrl: URL;
-    try {
-      parsedUrl = new URL(url);
-    } catch {
-      res.status(400).json({ error: "Format URL tidak valid.", code: "BAD_REQUEST" });
+    let currentUrl = url.trim();
+    let finalUrlObj: URL | null = null;
+    let fetched: globalThis.Response | null = null;
+
+    for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
+      finalUrlObj = await assertSafeExternalUrl(currentUrl);
+      const resp = await fetch(finalUrlObj.toString(), {
+        method: "GET",
+        redirect: "manual",
+        signal: controller.signal,
+      });
+
+      if (resp.status >= 300 && resp.status < 400) {
+        await resp.body?.cancel().catch(() => {});
+        const location = resp.headers.get("location");
+        if (!location) {
+          res.status(400).json({ error: "URL redirect tidak memiliki tujuan.", code: "FETCH_FAILED" });
+          return;
+        }
+        if (hop >= MAX_REDIRECTS) {
+          res.status(400).json({ error: "Terlalu banyak pengalihan URL (maksimal 3 kali).", code: "TOO_MANY_REDIRECTS" });
+          return;
+        }
+        currentUrl = new URL(location, finalUrlObj).toString();
+        continue;
+      }
+
+      fetched = resp;
+      break;
+    }
+
+    if (!fetched || !finalUrlObj) {
+      res.status(400).json({ error: "Gagal mengunduh URL.", code: "FETCH_FAILED" });
       return;
     }
 
-    if (parsedUrl.protocol !== "http:" && parsedUrl.protocol !== "https:") {
-      res.status(400).json({ error: "Hanya protokol HTTP/HTTPS yang didukung.", code: "BAD_REQUEST" });
-      return;
-    }
-
-    const host = parsedUrl.hostname.toLowerCase();
-    if (
-      host === "localhost" ||
-      host === "127.0.0.1" ||
-      host === "0.0.0.0" ||
-      host.startsWith("10.") ||
-      host.startsWith("192.168.") ||
-      host.startsWith("169.254.")
-    ) {
-      res.status(400).json({ error: "URL jaringan lokal tidak diizinkan.", code: "FORBIDDEN_URL" });
-      return;
-    }
-
-    const fetched = await fetch(parsedUrl.toString());
     if (!fetched.ok) {
+      await fetched.body?.cancel().catch(() => {});
       res.status(400).json({ error: `Gagal mengunduh URL (${fetched.status}).`, code: "FETCH_FAILED" });
       return;
     }
 
-    const mimeType = (fetched.headers.get("content-type") || "application/octet-stream")
+    const mimeType = (fetched.headers.get("content-type") || "")
       .split(";")[0]
-      .trim();
-    const arrBuf = await fetched.arrayBuffer();
-    if (arrBuf.byteLength > 30 * 1024 * 1024) {
+      .trim()
+      .toLowerCase();
+
+    if (
+      !mimeType.startsWith("image/") &&
+      !mimeType.startsWith("audio/") &&
+      !mimeType.startsWith("video/")
+    ) {
+      await fetched.body?.cancel().catch(() => {});
+      res.status(400).json({
+        error: `Tipe berkas tidak diizinkan (${mimeType || "tidak diketahui"}). Hanya image/*, audio/*, atau video/* yang diizinkan.`,
+        code: "INVALID_CONTENT_TYPE",
+      });
+      return;
+    }
+
+    const contentLengthHeader = fetched.headers.get("content-length");
+    if (contentLengthHeader && Number(contentLengthHeader) > MAX_BYTES) {
+      await fetched.body?.cancel().catch(() => {});
       res.status(400).json({ error: "Ukuran berkas dari URL melebihi batas 30 MB.", code: "TOO_LARGE" });
       return;
     }
 
-    const filename = parsedUrl.pathname.split("/").pop() || "aset-url";
+    const chunks: Buffer[] = [];
+    let totalBytes = 0;
+
+    if (fetched.body) {
+      const reader = fetched.body.getReader();
+      try {
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (value) {
+            totalBytes += value.byteLength;
+            if (totalBytes > MAX_BYTES) {
+              await reader.cancel().catch(() => {});
+              controller.abort();
+              res.status(400).json({
+                error: "Ukuran berkas dari URL melebihi batas 30 MB.",
+                code: "TOO_LARGE",
+              });
+              return;
+            }
+            chunks.push(Buffer.from(value));
+          }
+        }
+      } finally {
+        reader.releaseLock();
+      }
+    } else {
+      const arrBuf = await fetched.arrayBuffer();
+      if (arrBuf.byteLength > MAX_BYTES) {
+        res.status(400).json({ error: "Ukuran berkas dari URL melebihi batas 30 MB.", code: "TOO_LARGE" });
+        return;
+      }
+      chunks.push(Buffer.from(arrBuf));
+    }
+
+    const combined = Buffer.concat(chunks);
+    const filename = finalUrlObj.pathname.split("/").pop() || "aset-url";
     res.json({
-      data: Buffer.from(arrBuf).toString("base64"),
+      data: combined.toString("base64"),
       mimeType,
       filename,
     });
   } catch (err) {
-    res.status(500).json({
-      error: err instanceof Error ? err.message : "Gagal mengambil aset dari URL.",
-      code: "FETCH_ERROR",
+    if (err instanceof SsrfBlockedError) {
+      res.status(400).json({ error: err.message, code: err.code });
+      return;
+    }
+    const anyErr = err as { name?: string; status?: number; code?: string; message?: string };
+    if (anyErr?.name === "AbortError") {
+      res.status(408).json({
+        error: "Waktu pengunduhan URL habis (batas 15 detik).",
+        code: "FETCH_TIMEOUT",
+      });
+      return;
+    }
+    const status = typeof anyErr?.status === "number" ? anyErr.status : 500;
+    res.status(status).json({
+      error: anyErr?.message || "Gagal mengambil aset dari URL.",
+      code: anyErr?.code || "FETCH_ERROR",
     });
+  } finally {
+    clearTimeout(timeoutId);
   }
 });
 
@@ -755,9 +1470,15 @@ app.post("/api/ai/test", async (req: Request, res: Response) => {
     return;
   }
 
+  const body = (req.body && typeof req.body === "object" ? req.body : {}) as {
+    includeVideo?: boolean;
+  };
+  const includeVideo = Boolean(body.includeVideo);
+
   const textModel = resolveModelChoice(req, "text", GEMINI_MODELS.text);
   const imageModel = resolveModelChoice(req, "image", GEMINI_MODELS.image);
   const ttsModel = resolveModelChoice(req, "tts", GEMINI_MODELS.tts);
+  const transcribeModel = GEMINI_MODELS.transcribe;
   const videoModel = resolveModelChoice(req, "video", GEMINI_MODELS.video);
 
   const runWithKey = async <T>(fn: (key: string) => Promise<T>) => {
@@ -772,17 +1493,18 @@ app.post("/api/ai/test", async (req: Request, res: Response) => {
     }
   };
 
-  const results: Record<
-    "text" | "image" | "tts" | "video",
-    { model: string; ok: boolean; message: string }
-  > = {
+  type TestEntry = { model: string; ok: boolean | null; message: string };
+  const results: Record<"text" | "image" | "tts" | "transcribe" | "video", TestEntry> = {
     text: { model: textModel, ok: false, message: "Belum diuji" },
     image: { model: imageModel, ok: false, message: "Belum diuji" },
     tts: { model: ttsModel, ok: false, message: "Belum diuji" },
-    video: { model: videoModel, ok: false, message: "Belum diuji" },
+    transcribe: { model: transcribeModel, ok: false, message: "Belum diuji" },
+    video: includeVideo
+      ? { model: videoModel, ok: false, message: "Belum diuji" }
+      : { model: videoModel, ok: null, message: "Dilewati (hemat kuota)" },
   };
 
-  await Promise.all([
+  const tasks: Array<Promise<void>> = [
     runWithKey(async (apiKey) => {
       const ai = createStandardClient(apiKey);
       const r = await ai.models.generateContent({
@@ -820,16 +1542,8 @@ app.post("/api/ai/test", async (req: Request, res: Response) => {
 
     runWithKey(async (apiKey) => {
       const ttsAi = createTtsClient(apiKey);
-      const r = await ttsAi.models.generateContent({
-        model: ttsModel,
-        contents: [{ role: "user", parts: [{ text: "Tes suara" }] }],
-        config: {
-          responseModalities: ["AUDIO"],
-          speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: "Kore" } } },
-        },
-      });
-      const hasAudio = (r.candidates?.[0]?.content?.parts ?? []).some((p) => p.inlineData?.data);
-      if (hasAudio) {
+      const ttsOut = await generateTtsWithFormatFallback(ttsAi, ttsModel, "Tes suara", "Kore");
+      if (ttsOut.pcmBase64) {
         results.tts = { model: ttsModel, ok: true, message: "Terhubung & siap digunakan" };
       } else {
         throw new Error("Tidak ada data audio yang dihasilkan");
@@ -841,33 +1555,61 @@ app.post("/api/ai/test", async (req: Request, res: Response) => {
 
     runWithKey(async (apiKey) => {
       const ai = createStandardClient(apiKey);
-      const interaction = await ai.interactions.create(
-        {
-          model: videoModel,
-          input: "Simple slow moving abstract blue light wave.",
-          background: false,
-          store: false,
-          stream: false,
-          response_format: {
-            type: "video",
-            aspect_ratio: "16:9",
-            duration: "4s",
-            resolution: "360p",
-          },
+      const silentWav = createSilentWavBase64(1, 16000);
+      const r = await ai.models.generateContent({
+        model: transcribeModel,
+        contents: {
+          parts: [
+            { inlineData: { mimeType: "audio/wav", data: silentWav } },
+            { text: "Transkripsikan audio ini (bila senyap balas teks singkat atau kosong)." },
+          ],
         },
-        { timeout: 120000 }
-      );
-      if (interaction.output_video?.data || interaction.output_video?.uri) {
-        results.video = { model: videoModel, ok: true, message: "Terhubung & siap digunakan" };
+      });
+      assertNotBlocked(r as never);
+      if (r.candidates && r.candidates.length > 0) {
+        results.transcribe = { model: transcribeModel, ok: true, message: "Terhubung & siap digunakan" };
       } else {
-        throw new Error("Output video tidak tersedia");
+        throw new Error("Model transkripsi tidak mengembalikan kandidat respons");
       }
     }).catch((err) => {
       const f = formatErrorMessage(err);
-      results.video = { model: videoModel, ok: false, message: f.message };
+      results.transcribe = { model: transcribeModel, ok: false, message: f.message };
     }),
-  ]);
+  ];
 
+  if (includeVideo) {
+    tasks.push(
+      runWithKey(async (apiKey) => {
+        const ai = createStandardClient(apiKey);
+        const interaction = await ai.interactions.create(
+          {
+            model: videoModel,
+            input: "Simple slow moving abstract blue light wave.",
+            background: false,
+            store: false,
+            stream: false,
+            response_format: {
+              type: "video",
+              aspect_ratio: "16:9",
+              duration: "4s",
+              resolution: "360p",
+            },
+          },
+          { timeout: 120000 }
+        );
+        if (interaction.output_video?.data || interaction.output_video?.uri) {
+          results.video = { model: videoModel, ok: true, message: "Terhubung & siap digunakan" };
+        } else {
+          throw new Error("Output video tidak tersedia");
+        }
+      }).catch((err) => {
+        const f = formatErrorMessage(err);
+        results.video = { model: videoModel, ok: false, message: f.message };
+      })
+    );
+  }
+
+  await Promise.all(tasks);
   res.json({ results });
 });
 
@@ -883,7 +1625,6 @@ async function startServer() {
     });
     app.use(vite.middlewares);
   } else {
-    const distPath = path.resolve(__dirname, "dist");
     app.use(express.static(distPath));
     app.get("*", (_req: Request, res: Response) => {
       const indexHtml = path.join(distPath, "index.html");

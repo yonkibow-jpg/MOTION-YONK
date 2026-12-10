@@ -1,5 +1,4 @@
 import { ChangeEvent, useEffect, useRef, useState } from "react";
-import JSZip from "jszip";
 import {
   AlertTriangle,
   ArrowDown,
@@ -47,9 +46,11 @@ import {
   TransitionType,
 } from "../lib/assembler";
 import {
+  checkSessionCostLimit,
   CostEstimate,
   estimateSeriesEpisodeCost,
   estimateSeriesScriptCost,
+  SessionCostLimitCheck,
 } from "../lib/cost";
 import { BridgeMediaPayload } from "../lib/mediaStudioUtils";
 import { QueueItemState } from "../lib/queue";
@@ -172,6 +173,7 @@ async function extractTextFromUploadedScript(file: File): Promise<string> {
   const lower = file.name.toLowerCase();
   if (lower.endsWith(".docx")) {
     const buf = await file.arrayBuffer();
+    const JSZip = (await import("jszip")).default;
     const zip = await JSZip.loadAsync(buf);
     const docXmlFile = zip.file("word/document.xml");
     if (!docXmlFile) {
@@ -229,6 +231,7 @@ export function SeriesPage({
 
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [pendingEstimate, setPendingEstimate] = useState<CostEstimate | null>(null);
+  const [pendingLimitCheck, setPendingLimitCheck] = useState<SessionCostLimitCheck | null>(null);
   const [pendingAction, setPendingAction] = useState<
     { type: "sheets" } | { type: "episode"; episodeId: string } | null
   >(null);
@@ -239,6 +242,7 @@ export function SeriesPage({
   const [aiVideoUnavailableMsg, setAiVideoUnavailableMsg] = useState("");
   const [renderProgress, setRenderProgress] = useState<RenderProgress | null>(null);
   const [episodeVideoBlobs, setEpisodeVideoBlobs] = useState<Record<string, Blob>>({});
+  const [episodeTabInterrupted, setEpisodeTabInterrupted] = useState<Record<string, boolean>>({});
   const [busyItemId, setBusyItemId] = useState<string | null>(null);
 
   const abortRef = useRef<AbortController | null>(null);
@@ -864,6 +868,8 @@ ${state.scriptText.slice(0, 28000)}`;
       }
     }
 
+    setEpisodeTabInterrupted((prev) => ({ ...prev, [episodeId]: false }));
+
     const out = await renderVideo(
       {
         clips,
@@ -880,6 +886,10 @@ ${state.scriptText.slice(0, 28000)}`;
 
     const vidId = await saveAssetBlob(out.blob, "video");
     setEpisodeVideoBlobs((prev) => ({ ...prev, [episodeId]: out.blob }));
+    setEpisodeTabInterrupted((prev) => ({
+      ...prev,
+      [episodeId]: Boolean(out.tabInterrupted),
+    }));
     setState((p) => ({
       ...p,
       episodes: p.episodes.map((e) =>
@@ -997,14 +1007,38 @@ ${state.scriptText.slice(0, 28000)}`;
           : "Subtle natural movement, silent atmospheric beat.";
         const videoPrompt = `${shot.cameraAngle}. ${shot.visualDescription}. ${speechPart} Consistent character and lighting.`;
 
-        const { blob } = await generateVideoFromImage({
-          prompt: videoPrompt,
-          imageBlob: startAsset.blob,
-          aspectRatio: snap.format,
-          durationSeconds: Math.min(8, Math.max(4, Math.round(shot.durationSec || 5))),
-          quality: snap.videoQuality,
-          signal,
-        });
+        const callVideoOnce = () =>
+          generateVideoFromImage({
+            prompt: videoPrompt,
+            imageBlob: startAsset.blob,
+            aspectRatio: snap.format,
+            durationSeconds: Math.min(8, Math.max(4, Math.round(shot.durationSec || 5))),
+            quality: snap.videoQuality,
+            signal,
+          });
+
+        let videoResult: Awaited<ReturnType<typeof callVideoOnce>>;
+        try {
+          videoResult = await callVideoOnce();
+        } catch (err) {
+          const is503 = err instanceof AiApiError && err.status === 503;
+          if (!is503 || signal.aborted) {
+            throw err;
+          }
+          await new Promise<void>((resolve, reject) => {
+            const timer = setTimeout(() => {
+              signal.removeEventListener("abort", onAbort);
+              resolve();
+            }, 5000);
+            const onAbort = () => {
+              clearTimeout(timer);
+              reject(new DOMException("Dibatalkan", "AbortError"));
+            };
+            signal.addEventListener("abort", onAbort, { once: true });
+          });
+          videoResult = await callVideoOnce();
+        }
+        const { blob } = videoResult;
         const vidAssetId = await saveAssetBlob(blob, "video");
         setState((p) => ({
           ...p,
@@ -1369,10 +1403,12 @@ ${state.scriptText.slice(0, 28000)}`;
     });
   };
 
-  const requestEpisodeProduction = (ep: SeriesEpisode) => {
+  const requestEpisodeProduction = async (ep: SeriesEpisode) => {
     const est = getEpisodeEstimate(ep);
-    if (est.requiresConfirmation) {
+    const limitCheck = await checkSessionCostLimit(est.score);
+    if (est.requiresConfirmation || limitCheck.exceeded) {
       setPendingEstimate(est);
+      setPendingLimitCheck(limitCheck);
       setPendingAction({ type: "episode", episodeId: ep.id });
       setConfirmOpen(true);
     } else {
@@ -1380,7 +1416,7 @@ ${state.scriptText.slice(0, 28000)}`;
     }
   };
 
-  const requestSheetsBatch = () => {
+  const requestSheetsBatch = async () => {
     const { missingChars, missingLocs } = countSheetsMissing();
     const est = estimateSeriesEpisodeCost({
       missingSheets: missingChars,
@@ -1390,8 +1426,10 @@ ${state.scriptText.slice(0, 28000)}`;
       missingVideos: 0,
       productionMode: "voice-image",
     });
-    if (est.requiresConfirmation) {
+    const limitCheck = await checkSessionCostLimit(est.score);
+    if (est.requiresConfirmation || limitCheck.exceeded) {
       setPendingEstimate(est);
+      setPendingLimitCheck(limitCheck);
       setPendingAction({ type: "sheets" });
       setConfirmOpen(true);
     } else {
@@ -2227,10 +2265,18 @@ ${state.scriptText.slice(0, 28000)}`;
                     </div>
                   )}
                 </div>
+                <p className="text-[11px] text-amber-300 font-medium">
+                  Biarkan tab ini terlihat sampai render selesai.
+                </p>
               </div>
 
               {renderProgress && (
                 <div className="rounded-xl bg-[#11141B] border border-blue-500/30 p-4 space-y-2">
+                  {renderProgress.tabInterrupted && (
+                    <div className="rounded-lg bg-amber-500/15 border border-amber-500/35 px-3 py-2 text-xs font-medium text-amber-200">
+                      Render sempat terhenti karena tab disembunyikan. Biarkan tab ini terlihat sampai selesai.
+                    </div>
+                  )}
                   <div className="flex items-center justify-between text-xs">
                     <span className="text-zinc-100">{renderProgress.stage}</span>
                     <span className="font-mono tabular-nums text-zinc-300">
@@ -2244,7 +2290,7 @@ ${state.scriptText.slice(0, 28000)}`;
                     />
                   </div>
                   <p className="text-[11px] text-zinc-400">
-                    Catatan: Render video berjalan sekitar real-time di browser.
+                    Biarkan tab ini terlihat sampai render selesai (perakitan video berjalan sekitar real-time di browser).
                   </p>
                 </div>
               )}
@@ -2256,6 +2302,7 @@ ${state.scriptText.slice(0, 28000)}`;
                   extension={activeEpisode.finalVideoExt ?? "webm"}
                   durationSec={activeEpisode.finalVideoDurationSec ?? 0}
                   aspectRatio={state.format}
+                  tabInterrupted={episodeTabInterrupted[activeEpisode.id]}
                   onSaveToLibrary={async (blob, ext) => {
                     const assetId = await saveAssetBlob(blob, "video");
                     await addToLibrary({
@@ -2657,6 +2704,7 @@ ${state.scriptText.slice(0, 28000)}`;
       <ConfirmCost
         open={confirmOpen}
         estimate={pendingEstimate}
+        limitCheck={pendingLimitCheck}
         warningText={
           pendingAction?.type === "episode" && state.productionMode === "video"
             ? "Mode Video AI membuat klip video berdialog untuk setiap shot dengan biaya lebih tinggi daripada gambar diam."

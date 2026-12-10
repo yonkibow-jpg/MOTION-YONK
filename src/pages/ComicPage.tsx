@@ -1,5 +1,6 @@
 import { ChangeEvent, PointerEvent as ReactPointerEvent, useEffect, useRef, useState } from "react";
 import {
+  AlertTriangle,
   Archive,
   BookmarkPlus,
   Check,
@@ -25,9 +26,11 @@ import { BlobImage } from "../components/shared/BlobMedia";
 import { COMIC_STYLES } from "../config/styles";
 import { generateImage, generateJsonText, ReferenceImageInput } from "../lib/ai";
 import {
+  checkSessionCostLimit,
   CostEstimate,
-  estimateStoryboardFramesCost,
+  estimateComicCost,
   estimateTextPlanCost,
+  SessionCostLimitCheck,
 } from "../lib/cost";
 import { QueueItemState, QueueTask, runQueue } from "../lib/queue";
 import {
@@ -46,11 +49,13 @@ import {
   ComicFormat,
   ComicPageData,
   ComicPanel,
+  ensureComicFontsLoaded,
   exportComicCbz,
   exportStandardComicPdf,
   exportWebtoonSlicedPdf,
   getLayoutById,
   getOrderedPanelIndices,
+  getStandardPagePixelSize,
   LayoutTemplateId,
   ReadingDirection,
   renderStandardComicPageCanvas,
@@ -76,6 +81,7 @@ interface ComicProjectState {
   styleId: string;
   format: ComicFormat;
   pageCount: number;
+  highQuality?: boolean;
   language: string;
   readingDirection: ReadingDirection;
   title: string;
@@ -102,6 +108,7 @@ function createDefaultComic(): ComicProjectState {
     styleId: COMIC_STYLES[0].id,
     format: "2:3",
     pageCount: 8,
+    highQuality: true,
     language: "Bahasa Indonesia",
     readingDirection: "rtl",
     title: "Bab 1: Komik Baru",
@@ -137,6 +144,7 @@ export function ComicPage({ onSendToMediaStudio }: ComicPageProps) {
 
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [pendingEstimate, setPendingEstimate] = useState<CostEstimate | null>(null);
+  const [pendingLimitCheck, setPendingLimitCheck] = useState<SessionCostLimitCheck | null>(null);
   const [queueItems, setQueueItems] = useState<QueueItemState[]>([]);
   const [isGenerating, setIsGenerating] = useState(false);
   const [genError, setGenError] = useState("");
@@ -147,6 +155,8 @@ export function ComicPage({ onSendToMediaStudio }: ComicPageProps) {
   const [regeneratingPageId, setRegeneratingPageId] = useState<string | null>(null);
 
   const [exporting, setExporting] = useState<string | null>(null);
+  const [exportError, setExportError] = useState("");
+  const [missingFonts, setMissingFonts] = useState<string[]>([]);
   const [savedLibNotice, setSavedLibNotice] = useState(false);
 
   // Dragging bubble / resize / tail pointer
@@ -182,6 +192,19 @@ export function ComicPage({ onSendToMediaStudio }: ComicPageProps) {
       active = false;
     };
   }, []);
+
+  useEffect(() => {
+    if (state.step !== 2) return;
+    let active = true;
+    ensureComicFontsLoaded()
+      .then((res) => {
+        if (active) setMissingFonts(res.missingFonts);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [state.step]);
 
   useEffect(() => {
     if (!hydrated) return;
@@ -437,6 +460,8 @@ Bahasa dialog, narasi, dan judul bab: ${state.language}.
     }
   };
 
+  const isHighQuality = state.highQuality !== false;
+
   const generateCharacterSheet = async (
     char: CharacterEntry,
     signal?: AbortSignal
@@ -445,6 +470,7 @@ Bahasa dialog, narasi, dan judul bab: ${state.language}.
     const { blob } = await generateImage({
       prompt,
       aspectRatio: "16:9",
+      highQuality: isHighQuality,
       signal,
     });
     return saveAssetBlob(blob, "image");
@@ -485,6 +511,7 @@ Style: ${selectedStyle.styleSentence}`;
       prompt,
       aspectRatio,
       referenceImages: refs,
+      highQuality: isHighQuality,
       signal,
     });
     return saveAssetBlob(blob, "image");
@@ -503,14 +530,13 @@ Style: ${selectedStyle.styleSentence}`;
     };
   };
 
-  const handleRequestGenerateAll = () => {
+  const handleRequestGenerateAll = async () => {
     const { chars, panels } = countMissingOrTotal();
-    const est = estimateStoryboardFramesCost(chars, panels);
-    setPendingEstimate({
-      ...est,
-      label: `Buat ${chars} karakter + ${panels} panel komik (~${chars + panels} panggilan AI)`,
-    });
-    if (est.requiresConfirmation) {
+    const est = estimateComicCost(chars, panels, isHighQuality);
+    const limitCheck = await checkSessionCostLimit(est.score);
+    setPendingEstimate(est);
+    setPendingLimitCheck(limitCheck);
+    if (est.requiresConfirmation || limitCheck.exceeded) {
       setConfirmOpen(true);
     } else {
       executeGenerateAll(true);
@@ -916,7 +942,10 @@ Style: ${selectedStyle.styleSentence}`;
 
   const handleExportPng = async () => {
     setExporting("png");
+    setExportError("");
     try {
+      const fCheck = await ensureComicFontsLoaded();
+      setMissingFonts(fCheck.missingFonts);
       if (isWebtoon) {
         const tall = await renderWebtoonTallCanvas(state.pages, getBlobById);
         const blob = await canvasToPngBlob(tall);
@@ -943,6 +972,8 @@ Style: ${selectedStyle.styleSentence}`;
         a.click();
         setTimeout(() => URL.revokeObjectURL(url), 1500);
       }
+    } catch (err) {
+      setExportError(err instanceof Error ? err.message : "Gagal mengekspor PNG.");
     } finally {
       setExporting(null);
     }
@@ -950,9 +981,14 @@ Style: ${selectedStyle.styleSentence}`;
 
   const handleExportCbz = async () => {
     setExporting("cbz");
+    setExportError("");
     try {
+      const fCheck = await ensureComicFontsLoaded();
+      setMissingFonts(fCheck.missingFonts);
       const canvases = await renderAllPageCanvases();
       await exportComicCbz(canvases, state.title);
+    } catch (err) {
+      setExportError(err instanceof Error ? err.message : "Gagal mengekspor CBZ.");
     } finally {
       setExporting(null);
     }
@@ -960,14 +996,19 @@ Style: ${selectedStyle.styleSentence}`;
 
   const handleExportPdf = async () => {
     setExporting("pdf");
+    setExportError("");
     try {
+      const fCheck = await ensureComicFontsLoaded();
+      setMissingFonts(fCheck.missingFonts);
       if (isWebtoon) {
         const tall = await renderWebtoonTallCanvas(state.pages, getBlobById);
-        exportWebtoonSlicedPdf(tall, state.title, 1800);
+        await exportWebtoonSlicedPdf(tall, state.title, 1800);
       } else {
         const canvases = await renderAllPageCanvases();
-        exportStandardComicPdf(canvases, state.format, state.title);
+        await exportStandardComicPdf(canvases, state.format, state.title);
       }
+    } catch (err) {
+      setExportError(err instanceof Error ? err.message : "Gagal mengekspor PDF.");
     } finally {
       setExporting(null);
     }
@@ -975,7 +1016,10 @@ Style: ${selectedStyle.styleSentence}`;
 
   const handleSaveToLibrary = async () => {
     setExporting("library");
+    setExportError("");
     try {
+      const fCheck = await ensureComicFontsLoaded();
+      setMissingFonts(fCheck.missingFonts);
       if (isWebtoon) {
         const tall = await renderWebtoonTallCanvas(state.pages, getBlobById);
         const blob = await canvasToPngBlob(tall);
@@ -1003,6 +1047,8 @@ Style: ${selectedStyle.styleSentence}`;
       }
       setSavedLibNotice(true);
       setTimeout(() => setSavedLibNotice(false), 3000);
+    } catch (err) {
+      setExportError(err instanceof Error ? err.message : "Gagal menyimpan ke Pustaka.");
     } finally {
       setExporting(null);
     }
@@ -1044,8 +1090,10 @@ Style: ${selectedStyle.styleSentence}`;
 
   const costBtnLabel = (() => {
     const { chars, panels } = countMissingOrTotal();
-    return `Buat ${chars} karakter + ${panels} panel (~${chars + panels} panggilan AI)`;
+    return estimateComicCost(chars, panels, isHighQuality).label;
   })();
+
+  const pagePixelSize = getStandardPagePixelSize(state.format);
 
   return (
     <div className="max-w-6xl mx-auto space-y-6 pb-12">
@@ -1201,6 +1249,42 @@ Style: ${selectedStyle.styleSentence}`;
             </div>
           </div>
 
+          <div>
+            <label className="block text-sm font-medium text-zinc-200 mb-2">
+              Kualitas gambar panel
+            </label>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <button
+                type="button"
+                onClick={() => setState((p) => ({ ...p, highQuality: true }))}
+                className={`px-3.5 py-2.5 rounded-xl text-left border transition-colors ${
+                  isHighQuality
+                    ? "bg-blue-600/20 border-blue-500/60 text-blue-200"
+                    : "bg-[#090B0F] border-white/8 text-zinc-300 hover:border-white/18"
+                }`}
+              >
+                <div className="text-xs font-semibold">Tajam (default)</div>
+                <div className="text-[11px] text-zinc-400 mt-0.5">
+                  Resolusi tinggi untuk cetak dan komik detail
+                </div>
+              </button>
+              <button
+                type="button"
+                onClick={() => setState((p) => ({ ...p, highQuality: false }))}
+                className={`px-3.5 py-2.5 rounded-xl text-left border transition-colors ${
+                  !isHighQuality
+                    ? "bg-blue-600/20 border-blue-500/60 text-blue-200"
+                    : "bg-[#090B0F] border-white/8 text-zinc-300 hover:border-white/18"
+                }`}
+              >
+                <div className="text-xs font-semibold">Hemat</div>
+                <div className="text-[11px] text-zinc-400 mt-0.5">
+                  Lebih ringan dan cepat saat draf atau banyak panel
+                </div>
+              </button>
+            </div>
+          </div>
+
           <div className="border-t border-white/8 pt-4">
             <button
               type="button"
@@ -1352,67 +1436,92 @@ Style: ${selectedStyle.styleSentence}`;
               </div>
             </div>
 
-            <div className="flex flex-wrap items-center gap-2 pt-3 border-t border-white/8">
-              <span className="text-xs text-zinc-400 mr-1">Ekspor hasil:</span>
-              <button
-                type="button"
-                disabled={exporting !== null}
-                onClick={handleExportPdf}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-white/8 text-zinc-100 hover:bg-white/14 disabled:opacity-50 whitespace-nowrap shrink-0"
-              >
-                <FileText className="w-3.5 h-3.5" />
-                <span>{exporting === "pdf" ? "Membuat PDF..." : isWebtoon ? "PDF Webtoon (±1800px)" : "Unduh PDF"}</span>
-              </button>
-              {!isWebtoon && (
+            <div className="space-y-2 pt-3 border-t border-white/8">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-xs text-zinc-400 mr-1">Ekspor hasil:</span>
                 <button
                   type="button"
                   disabled={exporting !== null}
-                  onClick={handleExportCbz}
+                  onClick={handleExportPdf}
                   className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-white/8 text-zinc-100 hover:bg-white/14 disabled:opacity-50 whitespace-nowrap shrink-0"
                 >
-                  <Archive className="w-3.5 h-3.5" />
-                  <span>{exporting === "cbz" ? "Membuat CBZ..." : "Unduh CBZ"}</span>
+                  <FileText className="w-3.5 h-3.5" />
+                  <span>{exporting === "pdf" ? "Membuat PDF..." : isWebtoon ? "PDF Webtoon (800×1800 px/hal)" : "Unduh PDF"}</span>
                 </button>
-              )}
-              <button
-                type="button"
-                disabled={exporting !== null}
-                onClick={handleExportPng}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-white/8 text-zinc-100 hover:bg-white/14 disabled:opacity-50 whitespace-nowrap shrink-0"
-              >
-                <Download className="w-3.5 h-3.5" />
-                <span>{isWebtoon ? "Unduh PNG Panjang" : "Unduh PNG Halaman Ini"}</span>
-              </button>
-              <button
-                type="button"
-                disabled={exporting !== null || savedLibNotice}
-                onClick={handleSaveToLibrary}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
-                  savedLibNotice
-                    ? "bg-emerald-500/20 text-emerald-300 border border-emerald-500/30"
-                    : "bg-white/8 text-zinc-100 hover:bg-white/14"
-                }`}
-              >
-                {savedLibNotice ? (
-                  <Check className="w-3.5 h-3.5" />
-                ) : (
-                  <BookmarkPlus className="w-3.5 h-3.5" />
+                {!isWebtoon && (
+                  <button
+                    type="button"
+                    disabled={exporting !== null}
+                    onClick={handleExportCbz}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-white/8 text-zinc-100 hover:bg-white/14 disabled:opacity-50 whitespace-nowrap shrink-0"
+                  >
+                    <Archive className="w-3.5 h-3.5" />
+                    <span>{exporting === "cbz" ? "Membuat CBZ..." : "Unduh CBZ"}</span>
+                  </button>
                 )}
-                <span>{savedLibNotice ? "Tersimpan di Pustaka" : "Simpan ke Pustaka"}</span>
-              </button>
-              {onSendToMediaStudio && (
                 <button
                   type="button"
                   disabled={exporting !== null}
-                  onClick={handleSendToMediaStudioClick}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-blue-600/20 text-blue-300 border border-blue-500/30 hover:bg-blue-600/30 disabled:opacity-50 whitespace-nowrap shrink-0 ml-auto"
+                  onClick={handleExportPng}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-white/8 text-zinc-100 hover:bg-white/14 disabled:opacity-50 whitespace-nowrap shrink-0"
                 >
-                  <Clapperboard className="w-3.5 h-3.5" />
-                  <span>{exporting === "media-studio" ? "Mengirim..." : "Kirim ke Media Studio"}</span>
+                  <Download className="w-3.5 h-3.5" />
+                  <span>{isWebtoon ? "Unduh PNG Panjang" : "Unduh PNG Halaman Ini"}</span>
                 </button>
-              )}
+                <button
+                  type="button"
+                  disabled={exporting !== null || savedLibNotice}
+                  onClick={handleSaveToLibrary}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                    savedLibNotice
+                      ? "bg-emerald-500/20 text-emerald-300 border border-emerald-500/30"
+                      : "bg-white/8 text-zinc-100 hover:bg-white/14"
+                  }`}
+                >
+                  {savedLibNotice ? (
+                    <Check className="w-3.5 h-3.5" />
+                  ) : (
+                    <BookmarkPlus className="w-3.5 h-3.5" />
+                  )}
+                  <span>{savedLibNotice ? "Tersimpan di Pustaka" : "Simpan ke Pustaka"}</span>
+                </button>
+                {onSendToMediaStudio && (
+                  <button
+                    type="button"
+                    disabled={exporting !== null}
+                    onClick={handleSendToMediaStudioClick}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-blue-600/20 text-blue-300 border border-blue-500/30 hover:bg-blue-600/30 disabled:opacity-50 whitespace-nowrap shrink-0 ml-auto"
+                  >
+                    <Clapperboard className="w-3.5 h-3.5" />
+                    <span>{exporting === "media-studio" ? "Mengirim..." : "Kirim ke Media Studio"}</span>
+                  </button>
+                )}
+              </div>
+
+              <div className="text-[11px] font-mono text-zinc-400">
+                {isWebtoon
+                  ? "Resolusi ekspor kanvas Webtoon: lebar 800 px × tinggi penuh (PDF dipotong 800×1800 px per halaman) · Kualitas panel: " +
+                    (isHighQuality ? "Tajam" : "Hemat")
+                  : `Resolusi ekspor kanvas & PDF: ${pagePixelSize.width}×${pagePixelSize.height} px (${state.format}) · Kualitas panel: ` +
+                    (isHighQuality ? "Tajam" : "Hemat")}
+              </div>
             </div>
           </div>
+
+          {missingFonts.length > 0 && (
+            <div className="rounded-xl bg-amber-500/12 border border-amber-500/35 px-4 py-3 flex items-start gap-2.5 text-xs text-amber-200">
+              <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+              <span>
+                Font komik ({missingFonts.join(", ")}) belum termuat sempurna. Pastikan koneksi internet aktif atau muat ulang halaman sebelum mengekspor PDF/PNG agar teks balon tampil sesuai gaya komik.
+              </span>
+            </div>
+          )}
+
+          {exportError && (
+            <div className="rounded-xl bg-rose-500/10 border border-rose-500/25 px-4 py-3 text-xs text-rose-300">
+              {exportError}
+            </div>
+          )}
 
           {queueItems.length > 0 && (
             <ProgressList
@@ -1937,6 +2046,7 @@ Style: ${selectedStyle.styleSentence}`;
       <ConfirmCost
         open={confirmOpen}
         estimate={pendingEstimate}
+        limitCheck={pendingLimitCheck}
         onCancel={() => setConfirmOpen(false)}
         onConfirm={() => executeGenerateAll(true)}
       />

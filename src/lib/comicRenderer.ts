@@ -1,6 +1,3 @@
-import JSZip from "jszip";
-import { jsPDF } from "jspdf";
-
 export type ComicFormat = "2:3" | "3:4" | "A5";
 export type ReadingDirection = "rtl" | "ltr";
 export type BubbleType = "speech" | "thought" | "narration" | "sfx";
@@ -55,6 +52,33 @@ export interface LayoutTemplate {
   name: string;
   panelCount: number;
   rects: PanelRect[];
+}
+
+export interface FontLoadResult {
+  loaded: boolean;
+  missingFonts: string[];
+}
+
+export async function ensureComicFontsLoaded(): Promise<FontLoadResult> {
+  const targets = [
+    { family: "Bangers", spec: '400 24px "Bangers"' },
+    { family: "Comic Neue", spec: '700 24px "Comic Neue"' },
+    { family: "Patrick Hand", spec: '400 24px "Patrick Hand"' },
+  ];
+
+  await Promise.all(
+    targets.map((t) => document.fonts.load(t.spec).catch(() => []))
+  );
+  await document.fonts.ready;
+
+  const missingFonts = targets
+    .filter((t) => !document.fonts.check(t.spec))
+    .map((t) => t.family);
+
+  return {
+    loaded: missingFonts.length === 0,
+    missingFonts,
+  };
 }
 
 export const COMIC_LAYOUTS: LayoutTemplate[] = [
@@ -156,7 +180,6 @@ export function getOrderedPanelIndices(
   const indices = layout.rects.map((_, i) => i);
   if (dir === "ltr") return indices;
 
-  // Group into rows by center-Y proximity, sort right-to-left inside each row
   const indexed = layout.rects.map((r, i) => ({
     i,
     cy: r.y + r.h / 2,
@@ -266,7 +289,6 @@ function drawBubbleOnCanvas(
     ctx.fillRect(bx, by, bw, bh);
     ctx.strokeRect(bx, by, bw, bh);
   } else if (bubble.type === "thought") {
-    // Trailing thought dots toward tail
     const steps = 3;
     for (let s = 1; s <= steps; s++) {
       const f = s / (steps + 1);
@@ -282,7 +304,6 @@ function drawBubbleOnCanvas(
       ctx.stroke();
     }
 
-    // Cloud shape via overlapping circles + ellipse core
     ctx.beginPath();
     ctx.ellipse(cx, cy, bw / 2, bh / 2, 0, 0, Math.PI * 2);
     ctx.fillStyle = "#FFFFFF";
@@ -293,7 +314,6 @@ function drawBubbleOnCanvas(
     ctx.stroke();
     ctx.setLineDash([]);
   } else {
-    // Speech balloon with pointer tail
     const dx = tx - cx;
     const dy = ty - cy;
     const angle = Math.atan2(dy, dx);
@@ -305,7 +325,6 @@ function drawBubbleOnCanvas(
     const p2x = cx - Math.cos(perp) * baseOffset;
     const p2y = cy - Math.sin(perp) * baseOffset;
 
-    // Draw tail fill+stroke first, then ellipse cover
     ctx.beginPath();
     ctx.moveTo(p1x, p1y);
     ctx.lineTo(tx, ty);
@@ -325,7 +344,6 @@ function drawBubbleOnCanvas(
     ctx.strokeStyle = "#090B0F";
     ctx.stroke();
 
-    // Clean inner white triangle over ellipse edge so tail blends seamlessly
     ctx.beginPath();
     ctx.moveTo(p1x * 0.99 + cx * 0.01, p1y * 0.99 + cy * 0.01);
     ctx.lineTo(tx * 0.85 + cx * 0.15, ty * 0.85 + cy * 0.15);
@@ -335,7 +353,6 @@ function drawBubbleOnCanvas(
     ctx.fill();
   }
 
-  // Dialog text
   const fontSize = Math.max(13, Math.min(24, Math.round(Math.min(bw, bh) * 0.18)));
   ctx.font = `700 ${fontSize}px "Comic Neue", "Patrick Hand", sans-serif`;
   ctx.fillStyle = "#090B0F";
@@ -358,7 +375,7 @@ export async function renderStandardComicPageCanvas(
   readingDirection: ReadingDirection,
   getBlobById: (assetId: string) => Promise<Blob | null>
 ): Promise<HTMLCanvasElement> {
-  await document.fonts.ready;
+  await ensureComicFontsLoaded();
   const { width, height } = getStandardPagePixelSize(format);
   const canvas = document.createElement("canvas");
   canvas.width = width;
@@ -421,7 +438,7 @@ export async function renderWebtoonTallCanvas(
   pages: ComicPageData[],
   getBlobById: (assetId: string) => Promise<Blob | null>
 ): Promise<HTMLCanvasElement> {
-  await document.fonts.ready;
+  await ensureComicFontsLoaded();
   const width = 800;
   const gap = 42;
   const sidePad = 24;
@@ -488,6 +505,8 @@ export async function exportComicCbz(
   canvases: HTMLCanvasElement[],
   title: string
 ): Promise<Blob> {
+  await ensureComicFontsLoaded();
+  const JSZip = (await import("jszip")).default;
   const zip = new JSZip();
   for (let i = 0; i < canvases.length; i++) {
     const pngBlob = await canvasToPngBlob(canvases[i]);
@@ -504,11 +523,13 @@ export async function exportComicCbz(
   return blob;
 }
 
-export function exportStandardComicPdf(
+export async function exportStandardComicPdf(
   canvases: HTMLCanvasElement[],
   format: ComicFormat,
   title: string
 ) {
+  await ensureComicFontsLoaded();
+  const { jsPDF } = await import("jspdf");
   const { width, height } = getStandardPagePixelSize(format);
   const pdf = new jsPDF({
     orientation: "portrait",
@@ -526,11 +547,13 @@ export function exportStandardComicPdf(
   pdf.save(`${safe}.pdf`);
 }
 
-export function exportWebtoonSlicedPdf(
+export async function exportWebtoonSlicedPdf(
   tallCanvas: HTMLCanvasElement,
   title: string,
   sliceHeight = 1800
 ) {
+  await ensureComicFontsLoaded();
+  const { jsPDF } = await import("jspdf");
   const w = tallCanvas.width;
   const totalH = tallCanvas.height;
   const pdf = new jsPDF({

@@ -1,29 +1,12 @@
 import { ChangeEvent, PointerEvent as ReactPointerEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import {
-  Captions,
-  Check,
-  Download,
-  Film,
-  Loader2,
-  Music,
-  Pause,
-  Play,
-  Plus,
-  Repeat,
-  RotateCcw,
-  Sparkles,
-  Trash2,
-  Upload,
-  Volume2,
-  VolumeX,
-  X,
-} from "lucide-react";
+import { AlertTriangle, Captions, Check, Download, Film, Loader2, Music, Pause, Play, Plus, Repeat, RotateCcw, Sparkles, Trash2, Upload, Volume2, VolumeX, X, XCircle } from "lucide-react";
 import { transcribeAudioForCaptions } from "../../lib/ai";
 import {
   CaptionBlock,
   CaptionStyleId,
   convertWebmToMp4,
   drawStyledCaption,
+  estimateMp4ConvertSeconds,
   getCanvasSize,
   KenBurnsMotion,
   pickRandomMotion,
@@ -126,11 +109,14 @@ export function TimelineTab({
     ext: "mp4" | "webm";
     durationSec: number;
     savedToLibrary: boolean;
+    tabInterrupted?: boolean;
   } | null>(null);
   const [convertingMp4, setConvertingMp4] = useState(false);
   const [convertPct, setConvertPct] = useState(0);
+  const [convertError, setConvertError] = useState("");
 
   const exportAbortRef = useRef<AbortController | null>(null);
+  const convertAbortRef = useRef<AbortController | null>(null);
   const mediaCacheRef = useRef<Map<string, LoadedPreviewMedia>>(new Map());
   const audioCtxRef = useRef<AudioContext | null>(null);
   const activeAudioNodesRef = useRef<AudioBufferSourceNode[]>([]);
@@ -652,6 +638,7 @@ export function TimelineTab({
     setAutoCaptioning(true);
     try {
       const newBlocks: CaptionBlock[] = [];
+      let timingMode: "official" | "estimated" = "official";
       for (const vc of voiClips) {
         const asset = project.mediaAssets.find((a) => a.id === vc.mediaAssetId);
         if (!asset) continue;
@@ -663,6 +650,9 @@ export function TimelineTab({
           durationSec: vc.durationSec,
           language: "Bahasa Indonesia",
         });
+        if (tr.timingMode === "estimated") {
+          timingMode = "estimated";
+        }
 
         for (const seg of tr.segments) {
           newBlocks.push({
@@ -674,7 +664,11 @@ export function TimelineTab({
         }
       }
 
-      onUpdateVideo((v) => ({ ...v, captions: newBlocks }));
+      onUpdateVideo((v) => ({
+        ...v,
+        captions: newBlocks,
+        captionTimingMode: timingMode,
+      }));
       setCaptionPanelOpen(true);
     } catch (err) {
       setCaptionError(
@@ -807,6 +801,7 @@ export function TimelineTab({
         ext: out.extension,
         durationSec: out.durationSec,
         savedToLibrary: true,
+        tabInterrupted: out.tabInterrupted,
       });
     } catch (err) {
       if (!(err instanceof DOMException && err.name === "AbortError")) {
@@ -845,11 +840,16 @@ export function TimelineTab({
 
   const handleConvertExportMp4 = async () => {
     if (!exportResult || exportResult.ext === "mp4") return;
+    const ctrl = new AbortController();
+    convertAbortRef.current = ctrl;
     setConvertingMp4(true);
     setConvertPct(0);
+    setConvertError("");
     try {
-      const mp4 = await convertWebmToMp4(exportResult.blob, (r) =>
-        setConvertPct(Math.round(r * 100))
+      const mp4 = await convertWebmToMp4(
+        exportResult.blob,
+        (r) => setConvertPct(Math.round(r * 100)),
+        ctrl.signal
       );
       setExportResult({
         ...exportResult,
@@ -866,10 +866,18 @@ export function TimelineTab({
         aspectRatio: project.aspectRatio,
       });
     } catch (err) {
-      setExportError(
-        err instanceof Error ? err.message : "Gagal mengonversi ke MP4."
-      );
+      if (err instanceof DOMException && err.name === "AbortError") {
+        setConvertError(
+          "Konversi MP4 dibatalkan. Berkas WebM asli tetap bisa langsung diunduh."
+        );
+      } else {
+        const msg = err instanceof Error ? err.message : "Gagal mengonversi ke MP4.";
+        setConvertError(
+          `Gagal mengonversi ke MP4: ${msg}. Berkas WebM asli tetap bisa diunduh.`
+        );
+      }
     } finally {
+      convertAbortRef.current = null;
       setConvertingMp4(false);
     }
   };
@@ -926,6 +934,9 @@ export function TimelineTab({
               <span>{isExporting ? "Mengekspor..." : "Ekspor MP4"}</span>
             </button>
           </div>
+        </div>
+        <div className="w-full text-[11px] text-amber-300/90 text-right">
+          Biarkan tab ini terlihat sampai render selesai.
         </div>
 
         <div className="w-full flex justify-center bg-black rounded-lg border border-white/8 p-2">
@@ -1002,9 +1013,16 @@ export function TimelineTab({
               style={{ width: `${Math.round(exportProgress.progress * 100)}%` }}
             />
           </div>
-          <p className="text-[11px] text-zinc-400">
-            Catatan: Render berjalan sekitar real-time di browser dan otomatis disimpan ke Media proyek serta Pustaka.
+          <p className="text-[11px] text-amber-300/90">
+            Biarkan tab ini terlihat sampai render selesai. Render berjalan sekitar real-time dan otomatis disimpan ke Media proyek serta Pustaka.
           </p>
+        </div>
+      )}
+
+      {(exportProgress?.tabInterrupted || exportResult?.tabInterrupted) && (
+        <div className="rounded-xl bg-amber-500/15 border border-amber-500/40 px-4 py-3 flex items-start gap-2.5 text-xs text-amber-200">
+          <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+          <span>Render sempat terhenti karena tab disembunyikan.</span>
         </div>
       )}
 
@@ -1015,44 +1033,67 @@ export function TimelineTab({
       )}
 
       {exportResult && (
-        <div className="rounded-xl bg-emerald-500/10 border border-emerald-500/25 p-4 flex flex-wrap items-center justify-between gap-3">
-          <div className="space-y-0.5">
-            <p className="text-sm font-semibold text-emerald-200 flex items-center gap-1.5">
-              <Check className="w-4 h-4" />
-              <span>Ekspor selesai ({exportResult.ext.toUpperCase()} · {exportResult.durationSec.toFixed(1)} dtk)</span>
-            </p>
-            <p className="text-xs text-emerald-300/80">
-              Video tersimpan otomatis ke Media proyek dan Pustaka MotionKu.
-            </p>
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={() => {
-                const url = URL.createObjectURL(exportResult.blob);
-                const a = document.createElement("a");
-                a.href = url;
-                a.download = `${(project.name || "motionku").toLowerCase().replace(/[^a-z0-9-_]+/gi, "-")}.${exportResult.ext}`;
-                a.click();
-                setTimeout(() => URL.revokeObjectURL(url), 1000);
-              }}
-              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-semibold bg-emerald-600 text-white hover:bg-emerald-500 whitespace-nowrap shrink-0"
-            >
-              <Download className="w-3.5 h-3.5" />
-              <span>Unduh {exportResult.ext.toUpperCase()}</span>
-            </button>
-            {exportResult.ext === "webm" && (
+        <div className="rounded-xl bg-emerald-500/10 border border-emerald-500/25 p-4 space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="space-y-0.5">
+              <p className="text-sm font-semibold text-emerald-200 flex items-center gap-1.5">
+                <Check className="w-4 h-4" />
+                <span>Ekspor selesai ({exportResult.ext.toUpperCase()} · {exportResult.durationSec.toFixed(1)} dtk)</span>
+              </p>
+              <p className="text-xs text-emerald-300/80">
+                Video tersimpan otomatis ke Media proyek dan Pustaka MotionKu.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
-                disabled={convertingMp4}
-                onClick={handleConvertExportMp4}
-                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-medium bg-white/10 text-zinc-100 hover:bg-white/16 disabled:opacity-50 whitespace-nowrap shrink-0"
+                onClick={() => {
+                  const url = URL.createObjectURL(exportResult.blob);
+                  const a = document.createElement("a");
+                  a.href = url;
+                  a.download = `${(project.name || "motionku").toLowerCase().replace(/[^a-z0-9-_]+/gi, "-")}.${exportResult.ext}`;
+                  a.click();
+                  setTimeout(() => URL.revokeObjectURL(url), 1000);
+                }}
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-semibold bg-emerald-600 text-white hover:bg-emerald-500 whitespace-nowrap shrink-0"
               >
-                {convertingMp4 && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-                <span>{convertingMp4 ? `MP4 (${convertPct}%)` : "Konversi ke MP4"}</span>
+                <Download className="w-3.5 h-3.5" />
+                <span>Unduh {exportResult.ext.toUpperCase()}</span>
               </button>
-            )}
+              {exportResult.ext === "webm" && !convertingMp4 && (
+                <button
+                  type="button"
+                  onClick={handleConvertExportMp4}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-medium bg-white/10 text-zinc-100 hover:bg-white/16 whitespace-nowrap shrink-0"
+                >
+                  <span>
+                    Konversi ke MP4 (~{estimateMp4ConvertSeconds(exportResult.durationSec)} dtk)
+                  </span>
+                </button>
+              )}
+              {exportResult.ext === "webm" && convertingMp4 && (
+                <>
+                  <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-white/10 text-zinc-100 whitespace-nowrap shrink-0">
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    <span>MP4 ({convertPct}%)</span>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => convertAbortRef.current?.abort()}
+                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-medium bg-rose-500/20 text-rose-200 hover:bg-rose-500/30 whitespace-nowrap shrink-0"
+                  >
+                    <XCircle className="w-3.5 h-3.5" />
+                    <span>Batalkan konversi</span>
+                  </button>
+                </>
+              )}
+            </div>
           </div>
+          {convertError && (
+            <p className="text-xs text-rose-300 bg-rose-500/10 border border-rose-500/25 rounded-lg px-3 py-2">
+              {convertError}
+            </p>
+          )}
         </div>
       )}
 
@@ -1218,7 +1259,7 @@ export function TimelineTab({
       {selectedClip && (
         <div className="rounded-xl bg-[#11141B] border border-white/10 p-4 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-2 flex-wrap">
               <span className="text-xs font-mono font-semibold text-blue-300">
                 {selectedClip.track}
               </span>
@@ -1226,6 +1267,11 @@ export function TimelineTab({
                 {project.mediaAssets.find((a) => a.id === selectedClip.mediaAssetId)?.name ??
                   "Klip Terpilih"}
               </span>
+              {project.mediaAssets.find((a) => a.id === selectedClip.mediaAssetId)?.aspectNote && (
+                <span className="text-[11px] text-amber-300 bg-amber-500/10 border border-amber-500/25 rounded px-2 py-0.5">
+                  {project.mediaAssets.find((a) => a.id === selectedClip.mediaAssetId)?.aspectNote}
+                </span>
+              )}
             </div>
 
             <div className="flex items-center gap-2">
@@ -1412,9 +1458,16 @@ export function TimelineTab({
         <div className="rounded-xl bg-[#11141B] border border-white/10 p-4 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
-              <h3 className="text-sm font-semibold text-zinc-100">
-                Editor Caption & Subjudul
-              </h3>
+              <div className="flex items-center gap-2">
+                <h3 className="text-sm font-semibold text-zinc-100">
+                  Editor Caption & Subjudul
+                </h3>
+                {video.captionTimingMode === "estimated" && (
+                  <span className="text-[10px] font-medium px-2 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30">
+                    perkiraan waktu
+                  </span>
+                )}
+              </div>
               <p className="text-xs text-zinc-400">
                 Buat otomatis dari jalur VOI, impor SRT/VTT, atau atur gaya tampilan.
               </p>

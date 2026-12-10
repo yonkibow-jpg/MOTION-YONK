@@ -1,6 +1,3 @@
-import { FFmpeg } from "@ffmpeg/ffmpeg";
-import { fetchFile, toBlobURL } from "@ffmpeg/util";
-
 export type KenBurnsMotion =
   | "zoom-in"
   | "zoom-out"
@@ -84,6 +81,7 @@ export interface RenderProgress {
   elapsedSec: number;
   totalSec: number;
   stage: string;
+  tabInterrupted?: boolean;
 }
 
 export interface RenderOutput {
@@ -91,6 +89,7 @@ export interface RenderOutput {
   mimeType: string;
   extension: "mp4" | "webm";
   durationSec: number;
+  tabInterrupted?: boolean;
 }
 
 const MOTIONS: KenBurnsMotion[] = [
@@ -213,7 +212,8 @@ export function drawStyledCaption(
   }
   if (current) lines.push(current);
 
-  const fontSizeNum = styleId === "bold" ? baseFont + 8 : styleId === "minimal" ? baseFont - 6 : baseFont;
+  const fontSizeNum =
+    styleId === "bold" ? baseFont + 8 : styleId === "minimal" ? baseFont - 6 : baseFont;
   const lineHeight = fontSizeNum * 1.28;
   const bottomY = height - (isVertical ? 110 : 52);
 
@@ -336,7 +336,7 @@ export function renderTransitionPair(
   canvasH: number,
   clipProgress: number,
   transition: TransitionType,
-  fadeT: number // 0..1 during transition, >=1 when finished
+  fadeT: number
 ) {
   if (!prevSource || fadeT >= 1) {
     drawCoverImage(
@@ -382,14 +382,12 @@ export function renderTransitionPair(
     drawCoverImage(ctx, currSource.el, currSource.w, currSource.h, canvasW, canvasH, currSource.motion, clipProgress, 1);
     ctx.restore();
   } else if (transition === "fade") {
-    // Dip-to-black fade
     if (t < 0.5) {
       drawCoverImage(ctx, prevSource.el, prevSource.w, prevSource.h, canvasW, canvasH, prevSource.motion, 1, 1 - t * 2);
     } else {
       drawCoverImage(ctx, currSource.el, currSource.w, currSource.h, canvasW, canvasH, currSource.motion, clipProgress, (t - 0.5) * 2);
     }
   } else {
-    // dissolve (crossfade)
     drawCoverImage(ctx, prevSource.el, prevSource.w, prevSource.h, canvasW, canvasH, prevSource.motion, 1, 1 - t);
     drawCoverImage(ctx, currSource.el, currSource.w, currSource.h, canvasW, canvasH, currSource.motion, clipProgress, t);
   }
@@ -464,6 +462,26 @@ function loadVideoElement(url: string): Promise<HTMLVideoElement> {
   });
 }
 
+function createWorkerTicker(intervalMs: number, onTick: () => void): () => void {
+  if (typeof Worker !== "undefined") {
+    try {
+      const code = `const t = setInterval(() => postMessage(1), ${Math.max(10, Math.round(intervalMs))}); self.onmessage = () => clearInterval(t);`;
+      const blob = new Blob([code], { type: "application/javascript" });
+      const url = URL.createObjectURL(blob);
+      const worker = new Worker(url);
+      worker.onmessage = () => onTick();
+      return () => {
+        worker.terminate();
+        URL.revokeObjectURL(url);
+      };
+    } catch {
+      // fallback to setInterval
+    }
+  }
+  const id = window.setInterval(onTick, intervalMs);
+  return () => window.clearInterval(id);
+}
+
 export async function renderVideo(
   timeline: VideoTimeline,
   onProgress?: (info: RenderProgress) => void,
@@ -487,15 +505,33 @@ export async function renderVideo(
     throw new Error("Browser tidak mendukung Canvas 2D.");
   }
 
+  let tabInterrupted = document.hidden;
+  let wakeLock: { release: () => Promise<void> } | null = null;
+  if ("wakeLock" in navigator) {
+    try {
+      wakeLock = await (
+        navigator as unknown as {
+          wakeLock: { request: (type: "screen") => Promise<{ release: () => Promise<void> }> };
+        }
+      ).wakeLock.request("screen");
+    } catch {
+      // Wake lock optional on unsupported browsers
+    }
+  }
+
   onProgress?.({
     progress: 0,
     elapsedSec: 0,
     totalSec: 0,
     stage: "Memuat gambar, klip, dan audio...",
+    tabInterrupted,
   });
 
   const loadedClips: LoadedClip[] = [];
   let cumulative = 0;
+  let audioCtx: AudioContext | null = null;
+  const tickerState: { stop: (() => void) | null } = { stop: null };
+  let visibilityHandler: (() => void) | null = null;
 
   try {
     for (let i = 0; i < timeline.clips.length; i++) {
@@ -546,7 +582,7 @@ export async function renderVideo(
     const AudioCtx =
       window.AudioContext ||
       (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-    const audioCtx = new AudioCtx();
+    audioCtx = new AudioCtx();
     if (audioCtx.state === "suspended") {
       await audioCtx.resume();
     }
@@ -569,7 +605,6 @@ export async function renderVideo(
       loop: boolean;
     }> = [];
 
-    // Per-clip audio (Narrated Video / embedded video audio)
     for (const lc of loadedClips) {
       if (lc.clip.audioBlob) {
         const arr = await lc.clip.audioBlob.arrayBuffer();
@@ -597,12 +632,11 @@ export async function renderVideo(
             loop: Boolean(lc.clip.loop),
           });
         } catch {
-          // Video might not have an audio track
+          // Video might not have audio
         }
       }
     }
 
-    // Extra audio tracks (VOI, SFX, MUS from Media Studio)
     if (timeline.audioTracks?.length) {
       for (const tr of timeline.audioTracks) {
         if (tr.muted || tr.volume <= 0) continue;
@@ -619,7 +653,7 @@ export async function renderVideo(
             loop: Boolean(tr.loop),
           });
         } catch {
-          // Ignore undecodable audio segment
+          // Ignore undecodable track
         }
       }
     }
@@ -696,10 +730,72 @@ export async function renderVideo(
     recorder.start(250);
 
     let lastPlayingVideoId: string | null = null;
+    let activeVideoEl: HTMLVideoElement | null = null;
+    let pausedByVisibility = false;
+
+    const pauseAllForVisibility = () => {
+      tabInterrupted = true;
+      pausedByVisibility = true;
+      try {
+        if (recorder.state === "recording") {
+          recorder.pause();
+        }
+      } catch {
+        // ignore if unsupported
+      }
+      if (audioCtx && audioCtx.state === "running") {
+        audioCtx.suspend().catch(() => {});
+      }
+      activeVideoEl?.pause();
+    };
+
+    const resumeAfterVisibility = async () => {
+      if (!pausedByVisibility) return;
+      if (audioCtx && audioCtx.state === "suspended") {
+        await audioCtx.resume().catch(() => {});
+      }
+      try {
+        if (recorder.state === "paused") {
+          recorder.resume();
+        }
+      } catch {
+        // ignore
+      }
+      if (activeVideoEl) {
+        activeVideoEl.play().catch(() => {});
+      }
+      pausedByVisibility = false;
+      const elapsed = audioCtx ? Math.max(0, audioCtx.currentTime - baseAudioTime) : 0;
+      onProgress?.({
+        progress: totalSec > 0 ? Math.min(0.99, elapsed / totalSec) : 0,
+        elapsedSec: elapsed,
+        totalSec,
+        stage: "Render sempat terhenti karena tab disembunyikan — melanjutkan...",
+        tabInterrupted: true,
+      });
+    };
+
+    if (document.hidden) {
+      pauseAllForVisibility();
+    }
+
+    visibilityHandler = () => {
+      if (document.hidden) {
+        pauseAllForVisibility();
+      } else {
+        void resumeAfterVisibility();
+      }
+    };
+    document.addEventListener("visibilitychange", visibilityHandler);
 
     await new Promise<void>((resolve, reject) => {
+      let finished = false;
       const tick = () => {
+        if (finished || !audioCtx) return;
+
         if (signal?.aborted) {
+          finished = true;
+          tickerState.stop?.();
           for (const s of activeSources) {
             try {
               s.stop();
@@ -714,13 +810,20 @@ export async function renderVideo(
           return;
         }
 
+        if (pausedByVisibility || document.hidden) {
+          return;
+        }
+
         const elapsed = Math.max(0, audioCtx.currentTime - baseAudioTime);
         if (elapsed >= totalSec) {
+          finished = true;
+          tickerState.stop?.();
           onProgress?.({
             progress: 1,
             elapsedSec: totalSec,
             totalSec,
             stage: "Menyelesaikan berkas video...",
+            tabInterrupted,
           });
           resolve();
           return;
@@ -741,9 +844,15 @@ export async function renderVideo(
         const clipProgress = Math.min(1, Math.max(0, localElapsed / clipDur));
 
         if (current.video && lastPlayingVideoId !== current.clip.id) {
+          if (activeVideoEl && activeVideoEl !== current.video) {
+            activeVideoEl.pause();
+          }
           lastPlayingVideoId = current.clip.id;
+          activeVideoEl = current.video;
           current.video.currentTime = current.clip.trimStartSec ?? 0;
           current.video.play().catch(() => {});
+        } else if (!current.video) {
+          activeVideoEl = null;
         }
 
         const transSec = current.clip.transitionSec ?? defaultCrossfade;
@@ -791,7 +900,6 @@ export async function renderVideo(
           fadeT
         );
 
-        // Captions: explicit captionBlocks OR per-clip captions
         if (timeline.captionBlocks?.length) {
           const block = timeline.captionBlocks.find(
             (b) => elapsed >= b.startSec && elapsed <= b.endSec
@@ -813,11 +921,11 @@ export async function renderVideo(
           elapsedSec: elapsed,
           totalSec,
           stage: `Merender adegan ${currentIdx + 1}/${loadedClips.length}`,
+          tabInterrupted,
         });
-
-        setTimeout(tick, Math.round(1000 / fps));
       };
 
+      tickerState.stop = createWorkerTicker(Math.round(1000 / fps), tick);
       tick();
     });
 
@@ -833,8 +941,17 @@ export async function renderVideo(
       mimeType,
       extension,
       durationSec: totalSec,
+      tabInterrupted,
     };
   } finally {
+    tickerState.stop?.();
+    if (visibilityHandler) {
+      document.removeEventListener("visibilitychange", visibilityHandler);
+    }
+    if (audioCtx && audioCtx.state !== "closed") {
+      audioCtx.close().catch(() => {});
+    }
+    await wakeLock?.release().catch(() => {});
     for (const lc of loadedClips) {
       lc.video?.pause();
       URL.revokeObjectURL(lc.objectUrl);
@@ -842,20 +959,45 @@ export async function renderVideo(
   }
 }
 
-let ffmpegInstance: FFmpeg | null = null;
+export function estimateMp4ConvertSeconds(durationSec: number): number {
+  return Math.max(6, Math.round(Math.max(1, durationSec) * 2.2));
+}
+
+type FfmpegInstanceType = import("@ffmpeg/ffmpeg").FFmpeg;
+let ffmpegInstance: FfmpegInstanceType | null = null;
 
 export async function convertWebmToMp4(
   webmBlob: Blob,
-  onProgress?: (ratio: number) => void
+  onProgress?: (ratio: number) => void,
+  signal?: AbortSignal
 ): Promise<Blob> {
+  if (signal?.aborted) {
+    throw new DOMException("Konversi ke MP4 dibatalkan.", "AbortError");
+  }
+
+  const [{ FFmpeg }, { fetchFile, toBlobURL }] = await Promise.all([
+    import("@ffmpeg/ffmpeg"),
+    import("@ffmpeg/util"),
+  ]);
+
   if (!ffmpegInstance) {
     const ffmpeg = new FFmpeg();
-    const baseURL = "https://unpkg.com/@ffmpeg/core@0.12.6/dist/esm";
-    await ffmpeg.load({
-      coreURL: await toBlobURL(`${baseURL}/ffmpeg-core.js`, "text/javascript"),
-      wasmURL: await toBlobURL(`${baseURL}/ffmpeg-core.wasm`, "application/wasm"),
-    });
+    try {
+      await ffmpeg.load({
+        coreURL: await toBlobURL("/ffmpeg/ffmpeg-core.js", "text/javascript"),
+        wasmURL: await toBlobURL("/ffmpeg/ffmpeg-core.wasm", "application/wasm"),
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Gagal memuat FFmpeg lokal.";
+      throw new Error(
+        `Gagal memuat modul konversi lokal (/ffmpeg/ffmpeg-core.js): ${msg}. Anda tetap dapat mengunduh berkas WebM asli.`
+      );
+    }
     ffmpegInstance = ffmpeg;
+  }
+
+  if (signal?.aborted) {
+    throw new DOMException("Konversi ke MP4 dibatalkan.", "AbortError");
   }
 
   const ffmpeg = ffmpegInstance;
@@ -864,35 +1006,63 @@ export async function convertWebmToMp4(
   };
   ffmpeg.on("progress", progressHandler);
 
+  const onAbort = () => {
+    try {
+      ffmpeg.terminate();
+    } catch {
+      // ignore
+    }
+    ffmpegInstance = null;
+  };
+  signal?.addEventListener("abort", onAbort, { once: true });
+
   try {
     await ffmpeg.writeFile("input.webm", await fetchFile(webmBlob));
-    await ffmpeg.exec([
-      "-i",
-      "input.webm",
-      "-c:v",
-      "libx264",
-      "-preset",
-      "ultrafast",
-      "-crf",
-      "23",
-      "-pix_fmt",
-      "yuv420p",
-      "-c:a",
-      "aac",
-      "-b:a",
-      "128k",
-      "-movflags",
-      "+faststart",
-      "output.mp4",
-    ]);
+    const exitCode = await ffmpeg.exec(
+      [
+        "-i",
+        "input.webm",
+        "-c:v",
+        "libx264",
+        "-preset",
+        "ultrafast",
+        "-crf",
+        "23",
+        "-pix_fmt",
+        "yuv420p",
+        "-c:a",
+        "aac",
+        "-b:a",
+        "128k",
+        "-movflags",
+        "+faststart",
+        "output.mp4",
+      ],
+      undefined,
+      { signal }
+    );
+    if (signal?.aborted) {
+      throw new DOMException("Konversi ke MP4 dibatalkan.", "AbortError");
+    }
+    if (exitCode !== 0) {
+      throw new Error(`FFmpeg keluar dengan kode ${exitCode}.`);
+    }
     const data = await ffmpeg.readFile("output.mp4");
     const uint8 = data instanceof Uint8Array ? data : new TextEncoder().encode(String(data));
     const bufferCopy = new Uint8Array(uint8.byteLength);
     bufferCopy.set(uint8);
     return new Blob([bufferCopy.buffer], { type: "video/mp4" });
+  } catch (err) {
+    if (signal?.aborted || (err instanceof DOMException && err.name === "AbortError")) {
+      throw new DOMException("Konversi ke MP4 dibatalkan.", "AbortError");
+    }
+    throw err;
   } finally {
+    signal?.removeEventListener("abort", onAbort);
     ffmpeg.off("progress", progressHandler);
-    await ffmpeg.deleteFile("input.webm").catch(() => {});
-    await ffmpeg.deleteFile("output.mp4").catch(() => {});
+    if (ffmpegInstance) {
+      await ffmpeg.deleteFile("input.webm").catch(() => {});
+      await ffmpeg.deleteFile("output.mp4").catch(() => {});
+    }
   }
 }

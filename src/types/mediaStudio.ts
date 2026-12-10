@@ -16,6 +16,7 @@ export interface MediaStudioAsset {
   blobAssetId: string; // ID in IndexedDB 'assets' store
   mimeType: string;
   durationSec: number; // default 4s for images, measured for audio/video
+  aspectNote?: string;
   createdAt: number;
 }
 
@@ -42,6 +43,9 @@ export interface MediaAgentStepCard {
   argsSummary: string;
   resultSummary: string;
   ok: boolean;
+  stepNumber?: number;
+  videoAiCount?: number;
+  mediaGenCount?: number;
 }
 
 export interface MediaChatMessage {
@@ -61,6 +65,7 @@ export interface MediaStudioVideo {
   mode: AgentMode;
   clips: MediaTimelineClip[];
   captions: CaptionBlock[];
+  captionTimingMode?: "official" | "estimated";
   captionStyle: CaptionStyleId;
   defaultTransition: TransitionType;
   chatMessages: MediaChatMessage[];

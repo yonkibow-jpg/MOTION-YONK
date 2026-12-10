@@ -31,32 +31,98 @@ export interface LibraryItem {
   aspectRatio?: string;
 }
 
+export interface BackupInspection {
+  manifest: { version: number; exportedAt: number; app: string };
+  settings: Array<{ key: string; value: string }>;
+  projects: StoredProject<unknown>[];
+  library: LibraryItem[];
+  assetEntries: Array<{ id: string; kind: AssetKind; mimeType: string; createdAt: number; file: string }>;
+  conflictingProjectIds: string[];
+  conflictingLibraryIds: string[];
+}
+
+export interface RestoreBackupResult {
+  importedProjects: number;
+  skippedProjects: number;
+  importedLibrary: number;
+  skippedLibrary: number;
+  importedAssets: number;
+  importedSettings: number;
+}
+
 let dbPromise: Promise<IDBDatabase> | null = null;
+
+function mapStorageError(err: unknown): Error {
+  if (err && typeof err === "object") {
+    const anyErr = err as { name?: string; code?: number; message?: string };
+    if (
+      anyErr.name === "QuotaExceededError" ||
+      anyErr.code === 22 ||
+      (typeof anyErr.message === "string" && anyErr.message.includes("QuotaExceeded"))
+    ) {
+      return new Error("Penyimpanan browser penuh. Hapus proyek lama atau ekspor cadangan.");
+    }
+    if (err instanceof Error) return err;
+  }
+  return new Error("Operasi penyimpanan IndexedDB gagal.");
+}
+
+function migrate(
+  db: IDBDatabase,
+  oldVersion: number,
+  _newVersion: number | null,
+  _tx: IDBTransaction | null
+) {
+  if (oldVersion < 1) {
+    if (!db.objectStoreNames.contains("settings")) {
+      db.createObjectStore("settings", { keyPath: "key" });
+    }
+    if (!db.objectStoreNames.contains("projects")) {
+      const store = db.createObjectStore("projects", { keyPath: "id" });
+      store.createIndex("by_tool", "tool", { unique: false });
+      store.createIndex("by_updated", "updatedAt", { unique: false });
+    }
+    if (!db.objectStoreNames.contains("assets")) {
+      db.createObjectStore("assets", { keyPath: "id" });
+    }
+    if (!db.objectStoreNames.contains("library")) {
+      const lib = db.createObjectStore("library", { keyPath: "id" });
+      lib.createIndex("by_created", "createdAt", { unique: false });
+    }
+  }
+}
 
 function openDb(): Promise<IDBDatabase> {
   if (dbPromise) return dbPromise;
   dbPromise = new Promise((resolve, reject) => {
     const req = indexedDB.open(DB_NAME, DB_VERSION);
-    req.onupgradeneeded = () => {
+    req.onupgradeneeded = (event) => {
       const db = req.result;
-      if (!db.objectStoreNames.contains("settings")) {
-        db.createObjectStore("settings", { keyPath: "key" });
-      }
-      if (!db.objectStoreNames.contains("projects")) {
-        const store = db.createObjectStore("projects", { keyPath: "id" });
-        store.createIndex("by_tool", "tool", { unique: false });
-        store.createIndex("by_updated", "updatedAt", { unique: false });
-      }
-      if (!db.objectStoreNames.contains("assets")) {
-        db.createObjectStore("assets", { keyPath: "id" });
-      }
-      if (!db.objectStoreNames.contains("library")) {
-        const lib = db.createObjectStore("library", { keyPath: "id" });
-        lib.createIndex("by_created", "createdAt", { unique: false });
-      }
+      migrate(db, event.oldVersion, event.newVersion, req.transaction);
     };
-    req.onsuccess = () => resolve(req.result);
-    req.onerror = () => reject(req.error ?? new Error("Gagal membuka IndexedDB."));
+    req.onblocked = () => {
+      dbPromise = null;
+      reject(
+        new Error(
+          "Penyimpanan lokal sedang terkunci oleh tab lain. Tutup tab lain atau muat ulang halaman."
+        )
+      );
+    };
+    req.onsuccess = () => {
+      const db = req.result;
+      db.onversionchange = () => {
+        db.close();
+        dbPromise = null;
+      };
+      db.onclose = () => {
+        dbPromise = null;
+      };
+      resolve(db);
+    };
+    req.onerror = () => {
+      dbPromise = null;
+      reject(mapStorageError(req.error));
+    };
   });
   return dbPromise;
 }
@@ -64,14 +130,25 @@ function openDb(): Promise<IDBDatabase> {
 function reqToPromise<T>(req: IDBRequest<T>): Promise<T> {
   return new Promise((resolve, reject) => {
     req.onsuccess = () => resolve(req.result);
-    req.onerror = () => reject(req.error ?? new Error("Operasi IndexedDB gagal."));
+    req.onerror = () => reject(mapStorageError(req.error));
+  });
+}
+
+function txDone(tx: IDBTransaction): Promise<void> {
+  return new Promise((resolve, reject) => {
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(mapStorageError(tx.error));
+    tx.onabort = () =>
+      reject(mapStorageError(tx.error ?? new Error("Transaksi penyimpanan dibatalkan.")));
   });
 }
 
 export async function saveSetting(key: string, value: string): Promise<void> {
   const db = await openDb();
   const tx = db.transaction("settings", "readwrite");
-  await reqToPromise(tx.objectStore("settings").put({ key, value }));
+  const done = txDone(tx);
+  tx.objectStore("settings").put({ key, value });
+  await done;
 }
 
 export async function getSetting(key: string): Promise<string> {
@@ -89,14 +166,18 @@ export async function saveAssetBlob(
   const id = customId ?? `${kind}_${crypto.randomUUID()}`;
   const db = await openDb();
   const tx = db.transaction("assets", "readwrite");
+  const done = txDone(tx);
   const record: StoredAsset = {
     id,
     kind,
-    mimeType: blob.type || (kind === "image" ? "image/png" : kind === "audio" ? "audio/wav" : "video/mp4"),
+    mimeType:
+      blob.type ||
+      (kind === "image" ? "image/png" : kind === "audio" ? "audio/wav" : "video/mp4"),
     blob,
     createdAt: Date.now(),
   };
-  await reqToPromise(tx.objectStore("assets").put(record));
+  tx.objectStore("assets").put(record);
+  await done;
   return id;
 }
 
@@ -112,18 +193,20 @@ export async function deleteAsset(id: string): Promise<void> {
   if (!id) return;
   const db = await openDb();
   const tx = db.transaction("assets", "readwrite");
-  await reqToPromise(tx.objectStore("assets").delete(id));
+  const done = txDone(tx);
+  tx.objectStore("assets").delete(id);
+  await done;
 }
 
 export async function saveProject<T>(project: StoredProject<T>): Promise<void> {
   const db = await openDb();
   const tx = db.transaction("projects", "readwrite");
-  await reqToPromise(
-    tx.objectStore("projects").put({
-      ...project,
-      updatedAt: Date.now(),
-    })
-  );
+  const done = txDone(tx);
+  tx.objectStore("projects").put({
+    ...project,
+    updatedAt: Date.now(),
+  });
+  await done;
 }
 
 export async function getProject<T>(id: string): Promise<StoredProject<T> | null> {
@@ -165,7 +248,9 @@ export async function listProjects(): Promise<StoredProject<unknown>[]> {
 export async function deleteProject(id: string): Promise<void> {
   const db = await openDb();
   const tx = db.transaction("projects", "readwrite");
-  await reqToPromise(tx.objectStore("projects").delete(id));
+  const done = txDone(tx);
+  tx.objectStore("projects").delete(id);
+  await done;
 }
 
 export async function addToLibrary(
@@ -173,12 +258,14 @@ export async function addToLibrary(
 ): Promise<LibraryItem> {
   const db = await openDb();
   const tx = db.transaction("library", "readwrite");
+  const done = txDone(tx);
   const entry: LibraryItem = {
     ...item,
     id: item.id ?? `lib_${crypto.randomUUID()}`,
     createdAt: Date.now(),
   };
-  await reqToPromise(tx.objectStore("library").put(entry));
+  tx.objectStore("library").put(entry);
+  await done;
   return entry;
 }
 
@@ -191,24 +278,235 @@ export async function listLibrary(): Promise<LibraryItem[]> {
 
 export async function deleteLibraryItem(id: string, assetId?: string): Promise<void> {
   const db = await openDb();
-  const tx = db.transaction("library", "readwrite");
-  await reqToPromise(tx.objectStore("library").delete(id));
+  const tx = db.transaction(["library", "assets"], "readwrite");
+  const done = txDone(tx);
+  const libStore = tx.objectStore("library");
+  await reqToPromise(libStore.delete(id));
   if (assetId) {
-    // Only delete asset if no other library item or project references it?
-    // Keep it safe by checking if another library item references the same assetId
-    const allLib = await listLibrary();
+    const allLib = (await reqToPromise(libStore.getAll())) as LibraryItem[];
     const stillUsed = allLib.some((entry) => entry.assetId === assetId);
     if (!stillUsed) {
-      await deleteAsset(assetId);
+      tx.objectStore("assets").delete(assetId);
     }
   }
+  await done;
 }
 
 export async function clearAllLocalData(): Promise<void> {
   const db = await openDb();
   const stores = ["settings", "projects", "assets", "library"] as const;
   const tx = db.transaction(stores as unknown as string[], "readwrite");
-  await Promise.all(stores.map((s) => reqToPromise(tx.objectStore(s).clear())));
+  const done = txDone(tx);
+  for (const s of stores) {
+    tx.objectStore(s).clear();
+  }
+  await done;
+}
+
+export async function exportAllBackupZip(): Promise<{
+  blob: Blob;
+  filename: string;
+  counts: { projects: number; library: number; assets: number; settings: number };
+}> {
+  const db = await openDb();
+  const tx = db.transaction(["settings", "projects", "library", "assets"], "readonly");
+  const [settings, projects, library, assets] = await Promise.all([
+    reqToPromise(tx.objectStore("settings").getAll()) as Promise<Array<{ key: string; value: string }>>,
+    reqToPromise(tx.objectStore("projects").getAll()) as Promise<StoredProject<unknown>[]>,
+    reqToPromise(tx.objectStore("library").getAll()) as Promise<LibraryItem[]>,
+    reqToPromise(tx.objectStore("assets").getAll()) as Promise<StoredAsset[]>,
+  ]);
+
+  const JSZip = (await import("jszip")).default;
+  const zip = new JSZip();
+
+  const assetEntries: BackupInspection["assetEntries"] = [];
+  for (const a of assets) {
+    const ext = a.mimeType.includes("png")
+      ? "png"
+      : a.mimeType.includes("jpeg") || a.mimeType.includes("jpg")
+      ? "jpg"
+      : a.mimeType.includes("webp")
+      ? "webp"
+      : a.mimeType.includes("wav")
+      ? "wav"
+      : a.mimeType.includes("mp4")
+      ? "mp4"
+      : a.mimeType.includes("webm")
+      ? "webm"
+      : "bin";
+    const file = `assets/${a.id}.${ext}`;
+    assetEntries.push({
+      id: a.id,
+      kind: a.kind,
+      mimeType: a.mimeType,
+      createdAt: a.createdAt,
+      file,
+    });
+    zip.file(file, a.blob);
+  }
+
+  zip.file(
+    "manifest.json",
+    JSON.stringify({ version: 1, exportedAt: Date.now(), app: "MotionKu" }, null, 2)
+  );
+  zip.file("settings.json", JSON.stringify(settings, null, 2));
+  zip.file("projects.json", JSON.stringify(projects, null, 2));
+  zip.file("library.json", JSON.stringify(library, null, 2));
+  zip.file("assets.json", JSON.stringify(assetEntries, null, 2));
+
+  const blob = await zip.generateAsync({ type: "blob" });
+  const dateTag = new Date().toISOString().slice(0, 10);
+  return {
+    blob,
+    filename: `motionku-cadangan-${dateTag}.zip`,
+    counts: {
+      projects: projects.length,
+      library: library.length,
+      assets: assets.length,
+      settings: settings.length,
+    },
+  };
+}
+
+export async function inspectBackupZip(file: File): Promise<BackupInspection> {
+  const JSZip = (await import("jszip")).default;
+  const zip = await JSZip.loadAsync(file);
+
+  const readJson = async <T>(path: string, fallback: T): Promise<T> => {
+    const entry = zip.file(path);
+    if (!entry) return fallback;
+    const text = await entry.async("string");
+    return JSON.parse(text) as T;
+  };
+
+  const manifest = await readJson("manifest.json", {
+    version: 1,
+    exportedAt: Date.now(),
+    app: "MotionKu",
+  });
+  const settings = await readJson<Array<{ key: string; value: string }>>("settings.json", []);
+  const projects = await readJson<StoredProject<unknown>[]>("projects.json", []);
+  const library = await readJson<LibraryItem[]>("library.json", []);
+  const assetEntries = await readJson<BackupInspection["assetEntries"]>("assets.json", []);
+
+  const db = await openDb();
+  const tx = db.transaction(["projects", "library"], "readonly");
+  const [existingProjects, existingLib] = await Promise.all([
+    reqToPromise(tx.objectStore("projects").getAllKeys()) as Promise<string[]>,
+    reqToPromise(tx.objectStore("library").getAllKeys()) as Promise<string[]>,
+  ]);
+
+  const existingProjectSet = new Set(existingProjects.map(String));
+  const existingLibSet = new Set(existingLib.map(String));
+
+  return {
+    manifest,
+    settings,
+    projects,
+    library,
+    assetEntries,
+    conflictingProjectIds: projects.filter((p) => existingProjectSet.has(p.id)).map((p) => p.id),
+    conflictingLibraryIds: library.filter((l) => existingLibSet.has(l.id)).map((l) => l.id),
+  };
+}
+
+export async function restoreBackupFromZip(
+  file: File,
+  options: { overwriteExisting: boolean }
+): Promise<RestoreBackupResult> {
+  const JSZip = (await import("jszip")).default;
+  const zip = await JSZip.loadAsync(file);
+  const info = await inspectBackupZip(file);
+
+  const assetBlobs: StoredAsset[] = [];
+  for (const meta of info.assetEntries) {
+    const entry = zip.file(meta.file);
+    if (!entry) continue;
+    const buf = await entry.async("arraybuffer");
+    assetBlobs.push({
+      id: meta.id,
+      kind: meta.kind,
+      mimeType: meta.mimeType,
+      blob: new Blob([buf], { type: meta.mimeType }),
+      createdAt: meta.createdAt || Date.now(),
+    });
+  }
+
+  const db = await openDb();
+  const tx = db.transaction(["settings", "projects", "library", "assets"], "readwrite");
+  const done = txDone(tx);
+
+  const settingsStore = tx.objectStore("settings");
+  const projectsStore = tx.objectStore("projects");
+  const libraryStore = tx.objectStore("library");
+  const assetsStore = tx.objectStore("assets");
+
+  const [existingSettingsKeys, existingProjectKeys, existingLibKeys, existingAssetKeys] =
+    await Promise.all([
+      reqToPromise(settingsStore.getAllKeys()) as Promise<string[]>,
+      reqToPromise(projectsStore.getAllKeys()) as Promise<string[]>,
+      reqToPromise(libraryStore.getAllKeys()) as Promise<string[]>,
+      reqToPromise(assetsStore.getAllKeys()) as Promise<string[]>,
+    ]);
+
+  const settingSet = new Set(existingSettingsKeys.map(String));
+  const projectSet = new Set(existingProjectKeys.map(String));
+  const libSet = new Set(existingLibKeys.map(String));
+  const assetSet = new Set(existingAssetKeys.map(String));
+
+  let importedSettings = 0;
+  for (const s of info.settings) {
+    if (!s?.key) continue;
+    if (options.overwriteExisting || !settingSet.has(s.key)) {
+      settingsStore.put({ key: s.key, value: String(s.value ?? "") });
+      importedSettings += 1;
+    }
+  }
+
+  let importedProjects = 0;
+  let skippedProjects = 0;
+  for (const p of info.projects) {
+    if (!p?.id) continue;
+    if (options.overwriteExisting || !projectSet.has(p.id)) {
+      projectsStore.put(p);
+      importedProjects += 1;
+    } else {
+      skippedProjects += 1;
+    }
+  }
+
+  let importedLibrary = 0;
+  let skippedLibrary = 0;
+  for (const l of info.library) {
+    if (!l?.id) continue;
+    if (options.overwriteExisting || !libSet.has(l.id)) {
+      libraryStore.put(l);
+      importedLibrary += 1;
+    } else {
+      skippedLibrary += 1;
+    }
+  }
+
+  let importedAssets = 0;
+  for (const a of assetBlobs) {
+    if (!a?.id) continue;
+    if (options.overwriteExisting || !assetSet.has(a.id)) {
+      assetsStore.put(a);
+      importedAssets += 1;
+    }
+  }
+
+  await done;
+
+  return {
+    importedProjects,
+    skippedProjects,
+    importedLibrary,
+    skippedLibrary,
+    importedAssets,
+    importedSettings,
+  };
 }
 
 export async function blobToBase64(blob: Blob): Promise<string> {

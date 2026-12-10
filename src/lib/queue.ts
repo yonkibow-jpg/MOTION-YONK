@@ -3,6 +3,9 @@ export type QueueItemStatus = "waiting" | "running" | "done" | "error" | "cancel
 export interface QueueTask<T> {
   id: string;
   label: string;
+  maxRetries?: number;
+  noRetryOn429?: boolean;
+  retryDelayMs?: number;
   run: (signal: AbortSignal) => Promise<T>;
 }
 
@@ -20,12 +23,24 @@ export interface QueueRunResult<T> {
   cancelled: boolean;
 }
 
-function isRetryableError(err: unknown): boolean {
-  if (!err || typeof err !== "object") return false;
-  const anyErr = err as { status?: number; message?: string };
-  if (anyErr.status === 429 || anyErr.status === 503) return true;
+function getStructuredStatus(err: unknown): number | null {
+  if (!err || typeof err !== "object") return null;
+  const anyErr = err as { status?: unknown; statusCode?: unknown; message?: unknown };
+  if (typeof anyErr.status === "number") return anyErr.status;
+  if (typeof anyErr.statusCode === "number") return anyErr.statusCode;
   const msg = String(anyErr.message ?? "");
-  return msg.includes("429") || msg.includes("503") || msg.includes("sibuk");
+  if (/\bRESOURCE_EXHAUSTED\b|\bstatus\s*[:=]?\s*429\b/i.test(msg)) return 429;
+  if (/\bSERVICE_UNAVAILABLE\b|\bUNAVAILABLE\b|\bstatus\s*[:=]?\s*503\b/i.test(msg)) return 503;
+  return null;
+}
+
+function isRetryableForTask(err: unknown, task: QueueTask<unknown>): boolean {
+  const status = getStructuredStatus(err);
+  if (task.noRetryOn429) {
+    // Video AI: never retry 429 (quota exhausted), retry only 503
+    return status === 503;
+  }
+  return status === 429 || status === 503;
 }
 
 function sleepWithAbort(ms: number, signal: AbortSignal): Promise<void> {
@@ -56,7 +71,7 @@ export async function runQueue<T>(
   } = {}
 ): Promise<QueueRunResult<T>> {
   const concurrency = Math.min(2, Math.max(1, options.concurrency ?? 2));
-  const maxRetries = options.maxRetries ?? 3;
+  const defaultMaxRetries = options.maxRetries ?? 3;
   const externalSignal = options.signal;
 
   const states: QueueItemState[] = tasks.map((t) => ({
@@ -83,9 +98,11 @@ export async function runQueue<T>(
 
       const task = tasks[idx];
       const state = states[idx];
+      const taskMaxRetries =
+        typeof task.maxRetries === "number" ? Math.max(0, task.maxRetries) : defaultMaxRetries;
 
       let completed = false;
-      for (let attempt = 1; attempt <= maxRetries + 1; attempt++) {
+      for (let attempt = 1; attempt <= taskMaxRetries + 1; attempt++) {
         if (externalSignal?.aborted) {
           state.status = "cancelled";
           emit();
@@ -119,9 +136,12 @@ export async function runQueue<T>(
             return;
           }
 
-          if (attempt <= maxRetries && isRetryableError(err)) {
-            const backoffMs = 1500 * Math.pow(2, attempt - 1) + Math.floor(Math.random() * 500);
-            state.error = `Menunggu coba ulang (${attempt}/${maxRetries})...`;
+          if (attempt <= taskMaxRetries && isRetryableForTask(err, task)) {
+            const backoffMs =
+              typeof task.retryDelayMs === "number"
+                ? task.retryDelayMs
+                : 1500 * Math.pow(2, attempt - 1) + Math.floor(Math.random() * 500);
+            state.error = `Menunggu coba ulang (${attempt}/${taskMaxRetries})...`;
             emit();
             try {
               await sleepWithAbort(backoffMs, externalSignal ?? new AbortController().signal);

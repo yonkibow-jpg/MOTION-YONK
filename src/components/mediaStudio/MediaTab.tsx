@@ -127,7 +127,7 @@ export function MediaTab({
         const prompt = preset
           ? `${createPrompt.trim()}. Style: ${preset.styleSentence}`
           : createPrompt.trim();
-        const { blob } = await generateVideoFromImage({
+        const { blob, usedAspectRatio } = await generateVideoFromImage({
           prompt,
           imageBlob: refBlob,
           aspectRatio,
@@ -138,6 +138,9 @@ export function MediaTab({
           createName.trim() || `Video ${assets.length + 1}.mp4`,
           "video"
         );
+        if (usedAspectRatio !== aspectRatio) {
+          asset.aspectNote = `Klip dibuat ${usedAspectRatio} lalu dipotong/dipas ke kanvas`;
+        }
         onAddAssets([asset]);
       }
       setCreateOpen(false);
@@ -270,6 +273,11 @@ export function MediaTab({
                     {asset.durationSec.toFixed(1)}s
                   </span>
                 </div>
+                {asset.aspectNote && (
+                  <p className="text-[10px] text-amber-300/90 leading-snug">
+                    {asset.aspectNote}
+                  </p>
+                )}
 
                 <div className="flex flex-wrap items-center gap-1.5">
                   {asset.kind !== "audio" ? (
@@ -342,6 +350,11 @@ export function MediaTab({
                   <span className="text-xs font-mono text-zinc-500 shrink-0">
                     {asset.kind.toUpperCase()} · {asset.durationSec.toFixed(1)} dtk
                   </span>
+                  {asset.aspectNote && (
+                    <span className="text-[10px] text-amber-300/90 truncate">
+                      ({asset.aspectNote})
+                    </span>
+                  )}
                 </div>
                 <div className="flex items-center gap-1.5 shrink-0">
                   {asset.kind !== "audio" ? (
@@ -588,7 +601,11 @@ export function MediaTab({
                 className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-xs font-semibold bg-blue-600 text-white hover:bg-blue-500 disabled:opacity-50"
               >
                 {creating && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-                <span>{creating ? "Membuat..." : "Buat sekarang (~1 panggilan)"}</span>
+                <span>
+                  {creating
+                    ? "Membuat..."
+                    : `Buat sekarang (skor biaya ${createKind === "video" ? 15 : 1})`}
+                </span>
               </button>
             </div>
           </div>
