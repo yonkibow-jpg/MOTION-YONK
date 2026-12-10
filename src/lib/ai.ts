@@ -20,16 +20,14 @@ async function buildHeaders(): Promise<Record<string, string>> {
   const headers: Record<string, string> = {
     "Content-Type": "application/json",
   };
-  const [backupKey, appPin, mText, mImage, mTts, mVideo] = await Promise.all([
+  const [backupKey, mText, mImage, mTts, mVideo] = await Promise.all([
     getSetting("backupApiKey").catch(() => ""),
-    getSetting("appAccessPin").catch(() => ""),
     getSetting("model_text").catch(() => ""),
     getSetting("model_image").catch(() => ""),
     getSetting("model_tts").catch(() => ""),
     getSetting("model_video").catch(() => ""),
   ]);
   if (backupKey.trim()) headers["X-Gemini-Backup-Key"] = backupKey.trim();
-  if (appPin.trim()) headers["X-App-Pin"] = appPin.trim();
   if (mText.trim()) headers["X-Model-Text"] = mText.trim();
   if (mImage.trim()) headers["X-Model-Image"] = mImage.trim();
   if (mTts.trim()) headers["X-Model-Tts"] = mTts.trim();

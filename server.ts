@@ -81,21 +81,6 @@ app.use("/api/ai", (req: Request, res: Response, next: NextFunction) => {
     return;
   }
 
-  const expectedPin = process.env.APP_ACCESS_PIN?.trim() || "";
-  if (expectedPin) {
-    const providedPin =
-      typeof req.headers["x-app-pin"] === "string"
-        ? req.headers["x-app-pin"].trim()
-        : "";
-    if (!providedPin || !safeCompareStrings(expectedPin, providedPin)) {
-      res.status(401).json({
-        error: "PIN akses tidak cocok atau belum diisi. Buka halaman Pengaturan untuk mengisi PIN akses yang benar.",
-        code: "INVALID_ACCESS_PIN",
-      });
-      return;
-    }
-  }
-
   next();
 });
 

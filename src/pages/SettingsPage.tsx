@@ -347,79 +347,7 @@ export function SettingsPage() {
         </div>
       </section>
 
-      {/* PIN Akses */}
-      <form
-        onSubmit={handleSavePin}
-        className="rounded-xl bg-[#11141B] border border-white/8 p-5 space-y-4"
-      >
-        <div className="flex items-start gap-3">
-          <div className="p-2 rounded-lg bg-white/6 text-zinc-200 shrink-0">
-            <Lock className="w-5 h-5" />
-          </div>
-          <div>
-            <div className="flex flex-wrap items-center gap-2">
-              <h2 className="text-sm font-semibold text-zinc-100">
-                PIN akses server
-              </h2>
-              {requiresPin && (
-                <span className="px-2 py-0.5 rounded bg-amber-500/15 border border-amber-500/30 text-[11px] font-medium text-amber-300">
-                  Wajib diisi (APP_ACCESS_PIN aktif di server)
-                </span>
-              )}
-            </div>
-            <p className="text-xs text-zinc-400 mt-0.5 leading-relaxed">
-              Disimpan di IndexedDB browser ini dan otomatis dikirim lewat header{" "}
-              <span className="font-mono text-zinc-300">X-App-Pin</span> ke semua endpoint AI bila server mengaktifkan <span className="font-mono text-zinc-300">APP_ACCESS_PIN</span>.
-            </p>
-          </div>
-        </div>
 
-        <div className="relative">
-          <input
-            type={showPin ? "text" : "password"}
-            value={appPin}
-            onChange={(e) => setAppPin(e.target.value)}
-            placeholder={
-              requiresPin
-                ? "Masukkan PIN akses yang cocok dengan APP_ACCESS_PIN..."
-                : "Kosongkan bila mode pribadi (tanpa APP_ACCESS_PIN)..."
-            }
-            autoComplete="off"
-            className="w-full rounded-lg bg-[#090B0F] border border-white/10 pl-3.5 pr-10 py-2.5 text-sm font-mono text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-blue-500"
-          />
-          <button
-            type="button"
-            onClick={() => setShowPin((v) => !v)}
-            className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-zinc-400 hover:text-zinc-200"
-            aria-label={showPin ? "Sembunyikan PIN" : "Tampilkan PIN"}
-          >
-            {showPin ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-          </button>
-        </div>
-
-        {!requiresPin && (
-          <div className="rounded-lg bg-amber-500/10 border border-amber-500/25 p-3 text-xs text-amber-200/90 leading-relaxed">
-            PIN akses belum aktif. Siapa pun yang tahu alamat app ini bisa memakai API key Anda.
-          </div>
-        )}
-
-        <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
-          <div className="text-xs text-emerald-400 flex items-center gap-1.5">
-            {pinSavedNotice && (
-              <>
-                <Check className="w-4 h-4" />
-                <span>PIN akses disimpan ke IndexedDB.</span>
-              </>
-            )}
-          </div>
-          <button
-            type="submit"
-            className="px-4 py-2 rounded-lg text-sm font-semibold bg-blue-600 text-white hover:bg-blue-500 whitespace-nowrap shrink-0"
-          >
-            Simpan PIN akses
-          </button>
-        </div>
-      </form>
 
       {/* Backup API Key */}
       <form
