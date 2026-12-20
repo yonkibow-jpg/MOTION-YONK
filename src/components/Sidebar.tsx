@@ -155,7 +155,7 @@ export function Sidebar({ currentRoute, onNavigate }: SidebarProps) {
           <div className="flex items-center justify-between text-[11px] font-medium text-zinc-300">
             <span className="inline-flex items-center gap-1.5">
               <Activity className="w-3.5 h-3.5 text-blue-400" />
-              <span>Pemakaian sesi ini</span>
+              <span>Pemakaian hari ini</span>
             </span>
             <span className="font-mono tabular-nums text-zinc-200">{totalCalls} pgl</span>
           </div>

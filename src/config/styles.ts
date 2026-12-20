@@ -14,84 +14,74 @@ export const NARRATED_STYLES: VisualStyleOption[] = [
       "Minimalist clean 2D stickman explainer illustration, crisp black ink lines on soft off-white textured paper background, subtle warm accent highlights, expressive poses, no text.",
   },
   {
-    id: "paper-cut",
-    name: "Potongan kertas",
-    description: "Lapisan kertas bertekstur dengan bayangan kedalaman ala diorama.",
+    id: "chalkboard",
+    name: "Chalkboard",
+    description: "Gambar kapur putih dan warna pastel di papan tulis hitam bertekstur.",
     styleSentence:
-      "Layered paper cut-out diorama art style, tactile cardstock paper textures, soft realistic drop shadows between depth layers, balanced studio lighting, no text.",
+      "Hand-drawn white and pastel chalk illustration on dark matte slate chalkboard, textured chalk dust shading, clean educational diagram aesthetic, no text or labels.",
   },
   {
-    id: "watercolor",
-    name: "Cat air",
-    description: "Sapuan kuas lembut dengan gradasi warna organik dan hangat.",
-    styleSentence:
-      "Hand-painted editorial watercolor illustration on cold-press paper, soft organic pigment washes, delicate ink line accents, luminous atmospheric mood, no text.",
-  },
-  {
-    id: "flat-vector",
-    name: "Vektor datar",
-    description: "Bentuk geometris modern dengan palet warna kontras yang rapi.",
+    id: "flat-illustration",
+    name: "Flat illustration",
+    description: "Ilustrasi vektor datar modern dengan warna terkurasi dan siluet rapi.",
     styleSentence:
       "Modern editorial flat vector illustration, clean geometric shapes, harmonious curated color palette, subtle grain shading, crisp composition, no text.",
   },
   {
-    id: "cinematic-realistic",
-    name: "Sinematik realistis",
-    description: "Fotografi film beresolusi tinggi dengan pencahayaan dramatis.",
+    id: "watercolor",
+    name: "Watercolor",
+    description: "Sapuan kuas cat air lembut dengan gradasi warna organik dan hangat.",
+    styleSentence:
+      "Hand-painted editorial watercolor illustration on cold-press paper, soft organic pigment washes, delicate ink line accents, luminous atmospheric mood, no text.",
+  },
+  {
+    id: "cinematic",
+    name: "Cinematic",
+    description: "Visual layar lebar beresolusi tinggi dengan pencahayaan dramatis.",
     styleSentence:
       "Cinematic photorealistic still frame, 35mm anamorphic lens, natural volumetric lighting, rich filmic color grading, shallow depth of field, no text.",
   },
   {
     id: "anime",
     name: "Anime",
-    description: "Gaya animasi Jepang modern dengan detail latar atmosferik.",
+    description: "Gaya animasi Jepang modern dengan pencahayaan atmosferik.",
     styleSentence:
       "High-craft Japanese anime feature film still, clean cel shading, lush painted background scenery, dramatic rim lighting, expressive composition, no text.",
   },
   {
-    id: "3d-animation",
-    name: "3D animasi",
-    description: "Render 3D halus bergaya film animasi modern dengan cahaya lembut.",
+    id: "retro-cartoon",
+    name: "Retro cartoon",
+    description: "Kartun klasik bergaya vintage dengan garis tinta tebal dan palet hangat.",
     styleSentence:
-      "Stylized 3D animated feature film render, soft global illumination, tactile subsurface materials, charming proportions, studio depth of field, no text.",
+      "Vintage retro hand-drawn cartoon illustration, bold clean ink outlines, warm nostalgic halftone color palette, expressive character silhouettes, no text.",
   },
   {
-    id: "claymation",
-    name: "Claymation",
-    description: "Miniatur tanah liat buatan tangan dengan efek stop-motion.",
+    id: "paper-cutout",
+    name: "Paper cutout",
+    description: "Lapisan potongan kertas bertekstur dengan bayangan kedalaman diorama.",
     styleSentence:
-      "Handcrafted stop-motion claymation miniature scene, visible soft clay fingerprints and sculpted textures, warm tabletop studio lighting, shallow focus, no text.",
+      "Layered paper cut-out diorama art style, tactile cardstock paper textures, soft realistic drop shadows between depth layers, balanced studio lighting, no text.",
   },
 ];
 
+export const STORYBOARD_FORMATS = ["16:9", "9:16", "1:1", "4:5"] as const;
+export type StoryboardFormat = (typeof STORYBOARD_FORMATS)[number];
+export const DEFAULT_STORYBOARD_FORMAT: StoryboardFormat = "16:9";
+
+export function normalizeStoryboardFormat(raw?: string): StoryboardFormat {
+  const clean = (raw ?? "").trim();
+  return (STORYBOARD_FORMATS as readonly string[]).includes(clean)
+    ? (clean as StoryboardFormat)
+    : DEFAULT_STORYBOARD_FORMAT;
+}
+
 export const STORYBOARD_STYLES: VisualStyleOption[] = [
   {
-    id: "cinematic-realism",
-    name: "Cinematic realism",
+    id: "cinematic",
+    name: "Cinematic",
     description: "Bidik layar lebar layaknya film bioskop dengan pencahayaan alami.",
     styleSentence:
       "Cinematic realism movie frame, 35mm film grain, natural motivated lighting, consistent color grading, authentic textures, photorealistic, no text or watermarks.",
-  },
-  {
-    id: "soft-drama",
-    name: "Soft drama",
-    description: "Cahaya lembut, palet warna hangat, dan kedalaman fokus emosional.",
-    styleSentence:
-      "Intimate soft drama cinematography, diffused golden window light, gentle pastel film palette, shallow depth of field, emotional atmosphere, no text.",
-  },
-  {
-    id: "noir",
-    name: "Noir",
-    description: "Kontras bayangan tajam monokrom atau gelap penuh ketegangan.",
-    styleSentence:
-      "Classic neo-noir film still, high-contrast chiaroscuro shadows, dramatic Venetian blind light streaks, atmospheric mist, moody monochrome-slate tone, no text.",
-  },
-  {
-    id: "retro-90s",
-    name: "Retro 90s",
-    description: "Nuansa film analog 90-an dengan warna hangat dan sedikit halasi.",
-    styleSentence:
-      "1990s analog 35mm film photography aesthetic, Kodak Portra warmth, subtle halation and organic film grain, authentic period details, no text.",
   },
   {
     id: "anime",
@@ -101,46 +91,88 @@ export const STORYBOARD_STYLES: VisualStyleOption[] = [
       "Cinematic anime storyboard frame, crisp line art, expressive character acting, rich painted backgrounds, atmospheric lighting, no text.",
   },
   {
-    id: "3d-animated",
-    name: "3D animated",
-    description: "Gaya film animasi 3D modern dengan pencahayaan studio presisi.",
+    id: "pixar-3d",
+    name: "Pixar 3D",
+    description: "Animasi 3D bergaya studio modern dengan karakter ekspresif dan cahaya hangat.",
     styleSentence:
-      "Modern 3D animated cinema frame, physically based materials, soft volumetric studio lighting, expressive character geometry, no text.",
+      "Stylized 3D animated cinema storyboard frame, expressive rounded character proportions, warm global illumination, soft tactile materials, charming lighting, no text or watermarks.",
   },
   {
-    id: "2d-cartoon",
-    name: "2D cartoon",
-    description: "Kartun 2D ekspresif dengan siluet jelas dan warna hidup.",
+    id: "noir",
+    name: "Noir",
+    description: "Kontras bayangan hitam-putih tajam bergaya film neo-noir penuh atmosfer.",
     styleSentence:
-      "Stylized 2D hand-drawn animation frame, bold expressive silhouettes, clean cel shading, cohesive background art, no text.",
+      "Neo-noir monochrome storyboard frame, stark chiaroscuro shadows, dramatic high-contrast lighting, moody atmospheric haze, no text or watermarks.",
   },
   {
-    id: "claymation",
-    name: "Claymation",
-    description: "Set miniatur tanah liat stop-motion dengan pencahayaan hangat.",
+    id: "watercolor",
+    name: "Watercolor",
+    description: "Lukisan cat air lembut dengan tekstur kertas dan pencahayaan puitis.",
     styleSentence:
-      "Tactile stop-motion claymation film frame, sculpted clay characters and miniature props, realistic soft studio spotlight, no text.",
+      "Hand-painted watercolor storyboard illustration on textured paper, soft organic washes, expressive brush contours, cohesive atmospheric light, no text.",
+  },
+  {
+    id: "vintage",
+    name: "Vintage",
+    description: "Nuansa klasik hangat bernostalgia dengan warna pudar bergaya retro.",
+    styleSentence:
+      "Vintage retro storyboard frame, warm nostalgic sepia-tinted color grading, soft faded highlights, classic timeless editorial framing, no text or watermarks.",
+  },
+  {
+    id: "flat-illustration",
+    name: "Flat illustration",
+    description: "Ilustrasi vektor datar modern dengan bentuk grafis bersih.",
+    styleSentence:
+      "Modern flat vector illustration storyboard frame, clean geometric silhouettes, cohesive curated palette, balanced visual storytelling, no text.",
+  },
+  {
+    id: "bw-manga",
+    name: "B&W manga",
+    description: "Tinta hitam pekat, screentone klasik, dan kontras monokrom tajam.",
+    styleSentence:
+      "Authentic black-and-white Japanese manga storyboard frame, crisp ink linework, classic screentone dot shading, high contrast monochrome, no speech bubbles and no text.",
+  },
+  {
+    id: "color-manga",
+    name: "Color manga",
+    description: "Garis manga ekspresif dengan pewarnaan cel shading dinamis.",
+    styleSentence:
+      "Full-color Japanese manga storyboard artwork, crisp G-pen ink lines, vibrant cel shading, atmospheric speed gradients, no speech bubbles and no text.",
+  },
+  {
+    id: "western-comic",
+    name: "Western comic",
+    description: "Tinta tebal bergaya novel grafis Barat dengan bayangan kontras.",
+    styleSentence:
+      "Modern Western graphic novel comic book artwork, bold ink contours, dramatic crosshatching shadows, rich cinematic colors, no speech bubbles and no text.",
+  },
+  {
+    id: "webtoon",
+    name: "Webtoon",
+    description: "Ilustrasi digital bersih beresolusi tinggi bergaya serial webtoon.",
+    styleSentence:
+      "Clean modern Korean webtoon digital illustration, crisp smooth line art, luminous soft shading, expressive character acting, no speech bubbles and no text.",
   },
 ];
 
 export const COMIC_STYLES: VisualStyleOption[] = [
   {
     id: "manga-bw",
-    name: "Manga hitam-putih",
+    name: "B&W manga",
     description: "Tinta hitam pekat, screentone klasik, garis kecepatan dinamis.",
     styleSentence:
       "Authentic black-and-white Japanese manga panel artwork, crisp G-pen ink line art, screentone dot shading, high contrast monochrome, expressive framing, strictly NO speech bubbles and NO text or letters.",
   },
   {
     id: "manga-color",
-    name: "Manga berwarna",
+    name: "Color manga",
     description: "Garis manga ekspresif dengan pewarnaan cel shading cerah.",
     styleSentence:
       "Full-color Japanese manga artwork, clean ink linework, vibrant cel shading and soft atmospheric gradients, dynamic composition, strictly NO speech bubbles and NO text or letters.",
   },
   {
     id: "western-comic",
-    name: "Komik barat",
+    name: "Western comic",
     description: "Tinta tebal dramatis, bayangan kontras, dan warna grafis klasik.",
     styleSentence:
       "Modern Western graphic novel comic book panel art, bold ink contours, dramatic crosshatching shadows, rich cinematic colors, strictly NO speech bubbles and NO text or letters.",
@@ -228,17 +260,103 @@ export const DIRECTOR_STYLES: VisualStyleOption[] = [
 ];
 
 export const STORYBOARD_PRESETS = [
-  { id: "film", name: "Adegan film", description: "Komposisi sinematik dengan variasi sudut kamera naratif." },
-  { id: "comic", name: "Panel komik", description: "Framing dinamis dengan aksi dan ekspresi kuat." },
-  { id: "product", name: "Foto produk", description: "Fokus detail objek, pencahayaan komersial, dan latar bersih." },
-  { id: "music-video", name: "Video musik", description: "Visual ritmis, pencahayaan panggung atmosferik, dan transisi emosional." },
+  {
+    id: "film",
+    name: "Film",
+    description: "Komposisi sinematik dengan variasi sudut kamera naratif (wide, over-the-shoulder, close-up).",
+    promptRule:
+      "Use classic narrative cinema shot progression: establish geography with wide/medium shots, move closer for character emotion, keep screen direction and motivated lighting consistent.",
+  },
+  {
+    id: "ad",
+    name: "Ad",
+    description: "Fokus produk atau pesan komersial tajam, pencahayaan studio bersih, dan visual hook kuat.",
+    promptRule:
+      "Use high-impact commercial advertising pacing: open with a sharp visual problem or hook, spotlight the hero subject/product cleanly with crisp lighting, and end on an aspirational payoff frame.",
+  },
+  {
+    id: "music-video",
+    name: "Music video",
+    description: "Visual ritmis, pencahayaan panggung atmosferik, dan transisi emosional ekspresif.",
+    promptRule:
+      "Use expressive music video visual storytelling: bold silhouettes, moody rim/stage lighting, rhythmic dynamic angles, and atmospheric emotional contrast between frames.",
+  },
+  {
+    id: "social-clip",
+    name: "Social clip",
+    description: "Framing padat fokus ke subjek utama agar langsung memikat sejak detik pertama.",
+    promptRule:
+      "Use fast-grabbing social short-form framing: bold center-weighted subjects, tight expressive medium/close-up compositions, clear readable action, and strong opening hook.",
+  },
+  {
+    id: "kids",
+    name: "Anak",
+    description: "Visual ramah anak, ekspresif, cerah, dan mudah diikuti di setiap frame.",
+    promptRule:
+      "Use warm kid-friendly storytelling composition: clear readable silhouettes, welcoming gentle angles, expressive joyful reactions, and simple clutter-free framing.",
+  },
+  {
+    id: "bedtime-story",
+    name: "Cerita Malam",
+    description: "Alur tenang dan hangat untuk kisah pengantar tidur dengan ritme lembut.",
+    promptRule:
+      "Use soothing bedtime-story visual pacing: calm unhurried framing, cozy intimate angles, gentle emotional warmth, and soft restful transitions between frames.",
+  },
+  {
+    id: "classic-fable",
+    name: "Dongeng Klasik",
+    description: "Komposisi bercerita klasik ala buku dongeng dengan fokus pesan moral dan ekspresi.",
+    promptRule:
+      "Use timeless classic fable staging: storybook tableau compositions, clear hero-and-setting balance, expressive character gestures, and strong narrative progression from setup to moral payoff.",
+  },
+  {
+    id: "adventure",
+    name: "Petualangan",
+    description: "Framing dinamis yang menonjolkan skala perjalanan, rasa ingin tahu, dan aksi.",
+    promptRule:
+      "Use lively adventure shot progression: sweeping wide frames to establish the journey, energetic tracking angles for discovery and movement, and close-ups for wonder and courage.",
+  },
+  {
+    id: "animal-storybook",
+    name: "Buku Cerita Hewan",
+    description: "Sorotan karakter hewan yang menggemaskan, ekspresif, dan akrab seperti buku cerita.",
+    promptRule:
+      "Use charming animal-storybook framing: eye-level angles with animal characters, expressive body language and facial cues, cozy detailed habitats, and heartwarming scene-to-scene continuity.",
+  },
+  {
+    id: "light-humor",
+    name: "Humor Ringan",
+    description: "Komedi visual ringan dengan timing ekspresi jelas, reaksi lucu, dan situasi hangat.",
+    promptRule:
+      "Use playful lighthearted comedy staging: clear setup-and-payoff framing, exaggerated readable facial reactions, well-timed visual beats, and bright upbeat visual energy.",
+  },
 ] as const;
 
 export const NARRATION_STYLES = [
-  { id: "Edukasi", label: "Edukasi", toneHint: "informatif, jernih, mudah dicerna, dan terstruktur" },
-  { id: "Sejarah", label: "Sejarah", toneHint: "kronologis, mendalam, reflektif, dan penuh konteks" },
-  { id: "Anak", label: "Anak", toneHint: "ramah, imajinatif, sederhana, dan penuh rasa ingin tahu" },
-  { id: "Storytelling", label: "Storytelling", toneHint: "mengalir, emosional, membangun ketegangan, dan memikat" },
+  {
+    id: "Education",
+    label: "Education",
+    toneHint: "informatif, jernih, mudah dicerna, dan terstruktur",
+    sampleIdea: "Bagaimana cara kerja otak saat kita tidur dan bermimpi?",
+  },
+  {
+    id: "History",
+    label: "History",
+    toneHint: "kronologis, mendalam, reflektif, dan penuh konteks",
+    sampleIdea: "Bagaimana jalur rempah Nusantara mengubah peta perdagangan dunia?",
+  },
+  {
+    id: "Kids",
+    label: "Kids",
+    toneHint: "ramah, imajinatif, sederhana, dan penuh rasa ingin tahu",
+    sampleIdea: "Kenapa langit berwarna biru di siang hari dan jingga saat senja?",
+  },
+  {
+    id: "Storytelling",
+    label: "Storytelling",
+    toneHint: "mengalir, emosional, membangun ketegangan, dan memikat",
+    sampleIdea: "Kisah seorang penjaga mercusuar tua yang menemukan botol pesan misterius",
+  },
 ] as const;
 
 export const SERIES_STYLES: VisualStyleOption[] = [
@@ -250,39 +368,135 @@ export const SERIES_STYLES: VisualStyleOption[] = [
       "High-craft Japanese anime episodic series still, crisp cel shading, expressive character acting, richly painted background scenery, cinematic rim lighting, no text or subtitles.",
   },
   {
-    id: "3d-animated",
-    name: "3D animated",
+    id: "3d-animation",
+    name: "3D animation",
     description: "Animasi 3D modern bertekstur halus dengan pencahayaan studio lembut.",
     styleSentence:
       "Modern 3D animated streaming series frame, physically based tactile materials, soft volumetric studio lighting, charming stylized proportions, depth of field, no text or subtitles.",
   },
   {
-    id: "2d-cartoon",
-    name: "2D cartoon",
+    id: "cartoon",
+    name: "Cartoon",
     description: "Kartun 2D modern bergaris tegas dengan palet warna cerah dan ekspresif.",
     styleSentence:
       "Stylized modern 2D cartoon TV series frame, bold clean outlines, vibrant cohesive color palette, expressive silhouettes, painted background art, no text or subtitles.",
   },
   {
-    id: "claymation",
-    name: "Claymation",
-    description: "Animasi miniatur tanah liat stop-motion buatan tangan yang unik.",
-    styleSentence:
-      "Handcrafted stop-motion claymation series frame, visible sculpted clay textures and miniature set details, warm tabletop spotlighting, shallow focus, no text or subtitles.",
-  },
-  {
-    id: "cinematic-realism",
-    name: "Cinematic realism",
+    id: "cinematic",
+    name: "Cinematic",
     description: "Gaya film live-action sinematik dengan pencahayaan alami dan lensa 35mm.",
     styleSentence:
       "Cinematic live-action television drama frame, 35mm film grain, motivated natural lighting, rich filmic color grading, shallow depth of field, no text or subtitles.",
   },
-  {
-    id: "noir",
-    name: "Noir",
-    description: "Kontras cahaya-bayangan tajam penuh misteri dan ketegangan.",
-    styleSentence:
-      "Neo-noir dramatic television series frame, stark chiaroscuro shadows, rain-slicked reflections, moody slate monochrome-teal lighting, atmospheric mist, no text or subtitles.",
-  },
 ];
 
+// Safe normalization helpers for legacy saved IDs from earlier versions
+export function normalizeNarratedStyleId(raw?: string): string {
+  const map: Record<string, string> = {
+    "paper-cut": "paper-cutout",
+    "flat-vector": "flat-illustration",
+    "cinematic-realistic": "cinematic",
+    "3d-animation": "anime",
+    claymation: "paper-cutout",
+  };
+  const candidate = (raw && map[raw]) || raw || NARRATED_STYLES[0].id;
+  return NARRATED_STYLES.some((s) => s.id === candidate)
+    ? candidate
+    : NARRATED_STYLES[0].id;
+}
+
+export function normalizeNarrationCategoryId(raw?: string): string {
+  const map: Record<string, string> = {
+    Edukasi: "Education",
+    Sejarah: "History",
+    Anak: "Kids",
+    Storytelling: "Storytelling",
+  };
+  const candidate = (raw && map[raw]) || raw || NARRATION_STYLES[0].id;
+  return NARRATION_STYLES.some((n) => n.id === candidate)
+    ? candidate
+    : NARRATION_STYLES[0].id;
+}
+
+export function normalizeStoryboardStyleId(raw?: string): string {
+  const map: Record<string, string> = {
+    cinematic: "cinematic",
+    "cinematic-realism": "cinematic",
+    "soft-drama": "cinematic",
+    anime: "anime",
+    "color-manga": "color-manga",
+    "color manga": "color-manga",
+    webtoon: "webtoon",
+    "pixar-3d": "pixar-3d",
+    "pixar 3d": "pixar-3d",
+    "3d-animated": "pixar-3d",
+    noir: "noir",
+    watercolor: "watercolor",
+    claymation: "watercolor",
+    vintage: "vintage",
+    "retro-90s": "vintage",
+    "flat-illustration": "flat-illustration",
+    "flat illustration": "flat-illustration",
+    "western-comic": "western-comic",
+    "western comic": "western-comic",
+    "2d-cartoon": "western-comic",
+    "bw-manga": "bw-manga",
+    "b&w manga": "bw-manga",
+  };
+  const key = (raw ?? "").trim().toLowerCase();
+  const candidate = (key && map[key]) || (raw ?? "").trim() || STORYBOARD_STYLES[0].id;
+  return STORYBOARD_STYLES.some((s) => s.id === candidate)
+    ? candidate
+    : STORYBOARD_STYLES[0].id;
+}
+
+export function normalizeStoryboardPresetId(raw?: string): string {
+  const map: Record<string, string> = {
+    product: "ad",
+    comic: "social-clip",
+    film: "film",
+    ad: "ad",
+    "music video": "music-video",
+    "music-video": "music-video",
+    "social clip": "social-clip",
+    "social-clip": "social-clip",
+    anak: "kids",
+    kids: "kids",
+    "cerita malam": "bedtime-story",
+    "cerita-malam": "bedtime-story",
+    bedtime: "bedtime-story",
+    "bedtime-story": "bedtime-story",
+    "dongeng klasik": "classic-fable",
+    "dongeng-klasik": "classic-fable",
+    fable: "classic-fable",
+    "classic-fable": "classic-fable",
+    petualangan: "adventure",
+    adventure: "adventure",
+    "buku cerita hewan": "animal-storybook",
+    "buku-cerita-hewan": "animal-storybook",
+    "animal-storybook": "animal-storybook",
+    "humor ringan": "light-humor",
+    "humor-ringan": "light-humor",
+    humor: "light-humor",
+    "light-humor": "light-humor",
+  };
+  const key = raw?.trim().toLowerCase() ?? "";
+  const candidate = (key && map[key]) || raw?.trim() || STORYBOARD_PRESETS[0].id;
+  return STORYBOARD_PRESETS.some((p) => p.id === candidate)
+    ? candidate
+    : STORYBOARD_PRESETS[0].id;
+}
+
+export function normalizeSeriesStyleId(raw?: string): string {
+  const map: Record<string, string> = {
+    "3d-animated": "3d-animation",
+    "2d-cartoon": "cartoon",
+    "cinematic-realism": "cinematic",
+    claymation: "3d-animation",
+    noir: "cinematic",
+  };
+  const candidate = (raw && map[raw]) || raw || SERIES_STYLES[0].id;
+  return SERIES_STYLES.some((s) => s.id === candidate)
+    ? candidate
+    : SERIES_STYLES[0].id;
+}

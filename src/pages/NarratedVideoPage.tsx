@@ -9,18 +9,60 @@ import {
   Plus,
   RotateCcw,
   Sparkles,
-  Upload,
   Volume2,
 } from "lucide-react";
 import { StepHeader } from "../components/shared/StepHeader";
+import { ScriptUploadButton } from "../components/shared/ScriptUploadButton";
 import { StylePicker } from "../components/shared/StylePicker";
 import { SceneCard } from "../components/shared/SceneCard";
 import { ProgressList } from "../components/shared/ProgressList";
 import { ConfirmCost } from "../components/shared/ConfirmCost";
 import { VideoResultPanel } from "../components/shared/VideoResultPanel";
-import { NARRATION_STYLES, NARRATED_STYLES } from "../config/styles";
-import { TTS_VOICES, TtsVoiceId } from "../config/models";
-import { generateImage, generateJsonText, generateTts, getErrorDetail } from "../lib/ai";
+import { AgentPlanSummaryCard } from "../components/shared/AgentInspector";
+import {
+  NARRATION_STYLES,
+  NARRATED_STYLES,
+  normalizeNarrationCategoryId,
+  normalizeNarratedStyleId,
+} from "../config/styles";
+import {
+  DEFAULT_LANGUAGE,
+  normalizeLanguageOption,
+  SUPPORTED_LANGUAGES,
+} from "../config/languages";
+import {
+  NARRATED_VOICE_PRESETS,
+  NarratedVoiceTier,
+  resolveNarratedVoicePreset,
+} from "../config/models";
+import {
+  BuiltInMusicPresetId,
+  NARRATED_MUSIC_PRESETS,
+  normalizeMusicPresetId,
+  synthesizeMusicPresetWav,
+} from "../lib/musicSynth";
+import { generateImage, generateTts, getErrorAgentId, getErrorDetail, isDeepInfraError } from "../lib/ai";
+import { AgentId } from "../config/agentModels";
+import { DEEPINFRA_MISSING_KEY_MESSAGE } from "../config/deepinfra";
+import { useImageProviderStatus } from "../lib/imageProvider";
+import { DeepInfraMissingKeyNotice } from "../components/shared/DeepInfraFallbackBanner";
+import {
+  AgentBibleCharacter,
+  AgentCriticReport,
+  AgentStoryBible,
+  AgentTempo,
+  AgentVoiceDirection,
+  ConsistencyGuardAgent,
+  CostGuardAgent,
+  DirectorAgent,
+  loadSharedStoryBible,
+  pickExpectedCharacterTraits,
+  PromptEngineerAgent,
+  QualityCriticAgent,
+  runNarratedAgentsPlan,
+  saveSharedStoryBible,
+  VoiceDirectorAgent,
+} from "../lib/agents";
 import {
   checkSessionCostLimit,
   CostEstimate,
@@ -38,7 +80,6 @@ import {
 } from "../lib/assembler";
 import {
   addToLibrary,
-  deleteProject,
   getAsset,
   getLatestProjectByTool,
   saveAssetBlob,
@@ -47,13 +88,41 @@ import {
 import { BridgeMediaPayload } from "../lib/mediaStudioUtils";
 
 type InputTab = "topic" | "script";
-type DurationOption = 30 | 60 | 120 | 180;
+type DurationOption = 30 | 60 | 120 | 180 | 300 | 420 | 600;
 type OrientationOption = "16:9" | "9:16";
+type MusicSelection = BuiltInMusicPresetId | "custom";
+
+const NARRATED_LENGTH_OPTIONS: Array<{ val: DurationOption; label: string }> = [
+  { val: 30, label: "30 sec" },
+  { val: 60, label: "1 min" },
+  { val: 120, label: "2 min" },
+  { val: 180, label: "3 min" },
+  { val: 300, label: "5 min" },
+  { val: 420, label: "7 min" },
+  { val: 600, label: "10 min" },
+];
+
+function normalizeDurationOption(raw: unknown): DurationOption {
+  const num = Number(raw);
+  const found = NARRATED_LENGTH_OPTIONS.find((d) => d.val === num);
+  return found ? found.val : 60;
+}
+
+function estimateSceneCountForDuration(durationSec: DurationOption): number {
+  const targetWords = Math.round((durationSec / 60) * 150);
+  return Math.max(3, Math.min(40, Math.round(targetWords / 25)));
+}
 
 interface NarratedScene {
   id: string;
   narration: string;
   imagePrompt: string;
+  cameraAngle?: string;
+  cameraMotion?: string;
+  tempo?: AgentTempo;
+  transitionNote?: string;
+  voiceDirection?: AgentVoiceDirection;
+  customImagePrompt?: string;
   estimatedSec: number;
   actualAudioSec?: number;
   imageAssetId?: string;
@@ -74,70 +143,86 @@ interface NarratedProjectState {
   durationSec: DurationOption;
   orientation: OrientationOption;
   language: string;
-  voiceId: TtsVoiceId;
+  visualDirection?: string;
+  voiceTier: NarratedVoiceTier;
+  voicePresetId: string;
+  voiceId?: string;
+  musicPreset: MusicSelection;
   bgMusicEnabled: boolean;
   bgMusicAssetId?: string;
   bgMusicName?: string;
   bgMusicVolume: number;
   captionsEnabled: boolean;
   title: string;
+  location?: string;
+  lighting?: string;
+  characters?: AgentBibleCharacter[];
+  criticReport?: AgentCriticReport | null;
   scenes: NarratedScene[];
   finalVideoAssetId?: string;
   finalVideoExt?: "mp4" | "webm";
   finalVideoDurationSec?: number;
+  savedVideoAssetId?: string;
 }
-
-const LANGUAGES = [
-  "Bahasa Indonesia",
-  "English",
-  "Bahasa Jawa",
-  "Bahasa Sunda",
-  "日本語 (Jepang)",
-  "Español",
-];
 
 function createDefaultState(): NarratedProjectState {
   return {
     id: `nv_${crypto.randomUUID()}`,
     step: 1,
     tab: "topic",
-    narrationStyle: "Edukasi",
+    narrationStyle: NARRATION_STYLES[0].id,
     topicOrScript: "",
     styleId: NARRATED_STYLES[0].id,
     durationSec: 60,
     orientation: "16:9",
-    language: "Bahasa Indonesia",
-    voiceId: "Kore",
-    bgMusicEnabled: false,
-    bgMusicVolume: 0.15,
+    language: DEFAULT_LANGUAGE,
+    visualDirection: "",
+    voiceTier: "standard",
+    voicePresetId: NARRATED_VOICE_PRESETS[0].id,
+    musicPreset: "soft-piano",
+    bgMusicEnabled: true,
+    bgMusicVolume: 0.22,
     captionsEnabled: true,
     title: "Cerita Tanpa Judul",
+    location: "",
+    lighting: "",
+    characters: [],
+    criticReport: null,
     scenes: [],
   };
 }
 
 interface NarratedVideoPageProps {
+  onBackToHub?: () => void;
   onSendToMediaStudio?: (payload: BridgeMediaPayload) => Promise<void>;
 }
 
-export function NarratedVideoPage({ onSendToMediaStudio }: NarratedVideoPageProps) {
+export function NarratedVideoPage({
+  onBackToHub,
+  onSendToMediaStudio,
+}: NarratedVideoPageProps) {
   const [state, setState] = useState<NarratedProjectState>(createDefaultState);
   const [hydrated, setHydrated] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
 
+  const [uploadError, setUploadError] = useState("");
   const [planning, setPlanning] = useState(false);
   const [planError, setPlanError] = useState("");
   const [planErrorDetail, setPlanErrorDetail] = useState("");
+  const [planErrorAgentId, setPlanErrorAgentId] = useState<AgentId | null>(null);
   const [fallbackModelNotice, setFallbackModelNotice] = useState("");
 
   const [previewingVoice, setPreviewingVoice] = useState<string | null>(null);
   const [voicePreviewError, setVoicePreviewError] = useState("");
+  const [previewingMusic, setPreviewingMusic] = useState<string | null>(null);
   const previewAudioRef = useRef<HTMLAudioElement | null>(null);
+  const previewMusicRef = useRef<HTMLAudioElement | null>(null);
 
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [pendingEstimate, setPendingEstimate] = useState<CostEstimate | null>(null);
   const [pendingLimitCheck, setPendingLimitCheck] = useState<SessionCostLimitCheck | null>(null);
 
+  const imageProviderStatus = useImageProviderStatus();
   const [queueItems, setQueueItems] = useState<QueueItemState[]>([]);
   const [isProducing, setIsProducing] = useState(false);
   const [productionError, setProductionError] = useState("");
@@ -148,6 +233,10 @@ export function NarratedVideoPage({ onSendToMediaStudio }: NarratedVideoPageProp
   const [finalVideoBlob, setFinalVideoBlob] = useState<Blob | null>(null);
   const [tabInterrupted, setTabInterrupted] = useState(false);
   const [regeneratingSceneId, setRegeneratingSceneId] = useState<string | null>(null);
+  const [renderingAudioSceneId, setRenderingAudioSceneId] = useState<string | null>(null);
+  const [sharedSyncedNotice, setSharedSyncedNotice] = useState("");
+  const [sharedBibleRev, setSharedBibleRev] = useState(0);
+  const [useSharedBibleHint, setUseSharedBibleHint] = useState(true);
 
   // Hydrate latest project from IndexedDB
   useEffect(() => {
@@ -156,7 +245,41 @@ export function NarratedVideoPage({ onSendToMediaStudio }: NarratedVideoPageProp
       const saved = await getLatestProjectByTool<NarratedProjectState>("narrated-video");
       if (!active) return;
       if (saved?.data) {
-        setState(saved.data);
+        const resolvedVoice = resolveNarratedVoicePreset(
+          saved.data.voicePresetId,
+          saved.data.voiceId
+        );
+        const rawMusic = saved.data.musicPreset;
+        const resolvedMusic: MusicSelection = rawMusic
+          ? normalizeMusicPresetId(rawMusic)
+          : saved.data.bgMusicAssetId
+          ? "custom"
+          : "soft-piano";
+
+        setState({
+          ...saved.data,
+          narrationStyle: normalizeNarrationCategoryId(saved.data.narrationStyle),
+          styleId: normalizeNarratedStyleId(saved.data.styleId),
+          durationSec: normalizeDurationOption(saved.data.durationSec),
+          language: normalizeLanguageOption(saved.data.language),
+          visualDirection: saved.data.visualDirection ?? "",
+          location: saved.data.location ?? "",
+          lighting: saved.data.lighting ?? "",
+          characters: Array.isArray(saved.data.characters) ? saved.data.characters : [],
+          criticReport: saved.data.criticReport ?? null,
+          voiceTier: saved.data.voiceTier === "premium" ? "premium" : resolvedVoice.tier,
+          voicePresetId: resolvedVoice.id,
+          musicPreset: resolvedMusic,
+          bgMusicEnabled: resolvedMusic !== "none",
+          bgMusicVolume:
+            typeof saved.data.bgMusicVolume === "number"
+              ? saved.data.bgMusicVolume
+              : 0.22,
+          captionsEnabled:
+            typeof saved.data.captionsEnabled === "boolean"
+              ? saved.data.captionsEnabled
+              : true,
+        });
         if (saved.data.finalVideoAssetId) {
           const asset = await getAsset(saved.data.finalVideoAssetId);
           if (active && asset?.blob) {
@@ -170,6 +293,7 @@ export function NarratedVideoPage({ onSendToMediaStudio }: NarratedVideoPageProp
     return () => {
       active = false;
       previewAudioRef.current?.pause();
+      previewMusicRef.current?.pause();
     };
   }, []);
 
@@ -192,30 +316,33 @@ export function NarratedVideoPage({ onSendToMediaStudio }: NarratedVideoPageProp
     NARRATED_STYLES.find((s) => s.id === state.styleId) ?? NARRATED_STYLES[0];
   const selectedNarrationTone =
     NARRATION_STYLES.find((n) => n.id === state.narrationStyle) ?? NARRATION_STYLES[0];
+  const selectedVoicePreset = resolveNarratedVoicePreset(
+    state.voicePresetId,
+    state.voiceId
+  );
 
   const handleResetProject = async () => {
     abortRef.current?.abort();
-    await deleteProject(state.id).catch(() => {});
+    previewAudioRef.current?.pause();
+    previewMusicRef.current?.pause();
+    const fresh = createDefaultState();
     setFinalVideoBlob(null);
     setQueueItems([]);
     setProductionError("");
     setPlanError("");
     setPlanErrorDetail("");
+    setPlanErrorAgentId(null);
+    setUploadError("");
     setFallbackModelNotice("");
     setRenderProgress(null);
-    setState(createDefaultState());
-  };
-
-  const handleUploadScriptTxt = async (e: ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    const text = await file.text();
-    setState((prev) => ({
-      ...prev,
-      topicOrScript: text,
-      tab: "script",
-    }));
-    e.target.value = "";
+    setState(fresh);
+    await saveProject({
+      id: fresh.id,
+      tool: "narrated-video",
+      title: fresh.title,
+      updatedAt: Date.now(),
+      data: fresh,
+    }).catch(() => {});
   };
 
   const handleUploadMusic = async (e: ChangeEvent<HTMLInputElement>) => {
@@ -224,6 +351,7 @@ export function NarratedVideoPage({ onSendToMediaStudio }: NarratedVideoPageProp
     const assetId = await saveAssetBlob(file, "audio");
     setState((prev) => ({
       ...prev,
+      musicPreset: "custom",
       bgMusicEnabled: true,
       bgMusicAssetId: assetId,
       bgMusicName: file.name,
@@ -231,16 +359,53 @@ export function NarratedVideoPage({ onSendToMediaStudio }: NarratedVideoPageProp
     e.target.value = "";
   };
 
-  const handlePreviewVoice = async (voiceId: TtsVoiceId) => {
+  const handlePreviewMusic = async (presetId: BuiltInMusicPresetId) => {
+    if (previewingMusic === presetId) {
+      previewMusicRef.current?.pause();
+      setPreviewingMusic(null);
+      return;
+    }
+    previewMusicRef.current?.pause();
+    if (presetId === "none") {
+      setPreviewingMusic(null);
+      return;
+    }
+    setPreviewingMusic(presetId);
+    try {
+      const wavBlob = await synthesizeMusicPresetWav(presetId);
+      if (!wavBlob) {
+        setPreviewingMusic(null);
+        return;
+      }
+      const url = URL.createObjectURL(wavBlob);
+      const audio = new Audio(url);
+      audio.volume = 0.5;
+      previewMusicRef.current = audio;
+      audio.onended = () => {
+        URL.revokeObjectURL(url);
+        setPreviewingMusic(null);
+      };
+      await audio.play();
+    } catch {
+      setPreviewingMusic(null);
+    }
+  };
+
+  const handlePreviewVoice = async (presetId: string) => {
     setVoicePreviewError("");
-    setPreviewingVoice(voiceId);
+    setPreviewingVoice(presetId);
     try {
       previewAudioRef.current?.pause();
-      const voice = TTS_VOICES.find((v) => v.id === voiceId) ?? TTS_VOICES[0];
+      const voice = resolveNarratedVoicePreset(presetId);
+      const activeLang = normalizeLanguageOption(state.language);
+      const langNote =
+        activeLang === "Auto-detect"
+          ? "clear natural intonation"
+          : `clear natural ${activeLang} intonation`;
       const { wavBlob } = await generateTts({
         text: voice.sampleText,
-        voiceName: voiceId,
-        stylePrompt: `Clear natural ${selectedNarrationTone.toneHint} narrator voice`,
+        voiceName: voice.engineVoiceId,
+        stylePrompt: `${voice.styleHint}, ${selectedNarrationTone.toneHint}, ${langNote}`,
       });
       const url = URL.createObjectURL(wavBlob);
       const audio = new Audio(url);
@@ -268,75 +433,43 @@ export function NarratedVideoPage({ onSendToMediaStudio }: NarratedVideoPageProp
 
     setPlanError("");
     setPlanErrorDetail("");
+    setPlanErrorAgentId(null);
     setFallbackModelNotice("");
+    setSharedSyncedNotice("");
     setPlanning(true);
 
     try {
-      const targetWords = Math.round((state.durationSec / 60) * 150);
-      const suggestedScenes = Math.max(
-        3,
-        Math.min(12, Math.round(targetWords / 19))
-      );
+      const suggestedScenes = estimateSceneCountForDuration(state.durationSec);
+      const sharedBible = useSharedBibleHint ? loadSharedStoryBible() : null;
 
-      const schema = {
-        type: "OBJECT",
-        properties: {
-          title: { type: "STRING" },
-          scenes: {
-            type: "ARRAY",
-            items: {
-              type: "OBJECT",
-              properties: {
-                narration: { type: "STRING" },
-                imagePrompt: { type: "STRING" },
-                estimatedSec: { type: "NUMBER" },
-              },
-              required: ["narration", "imagePrompt", "estimatedSec"],
-            },
-          },
-        },
-        required: ["title", "scenes"],
-      };
-
-      const systemInstruction =
-        state.tab === "topic"
-          ? `Kamu adalah penulis naskah video penjelas (faceless explainer) profesional.
-Tulis narasi dalam bahasa: ${state.language}.
-Nada gaya narasi: ${state.narrationStyle} (${selectedNarrationTone.toneHint}).
-Struktur wajib: (1) satu hook pembuka yang kuat, (2) jawaban singkat inti topik, (3) tiga poin utama yang runtut, (4) rekap penutup yang mengena.
-Target total kata sekitar ${targetWords} kata (durasi ~${state.durationSec} detik, ~150 kata/menit), dibagi menjadi sekitar ${suggestedScenes} adegan.
-Setiap adegan berisi 12 hingga 25 kata narasi yang enak didengar saat dibacakan, dan prompt gambar deskriptif dalam bahasa Inggris (detail subjek, aksi, komposisi, pencahayaan) yang selaras dengan gaya "${selectedStyle.name}".`
-          : `Kamu adalah sutradara storyboard penjelas.
-Tugasmu: pecah naskah pengguna menjadi beberapa adegan berurutan (masing-masing sekitar 12-25 kata) dan buatkan prompt gambar deskriptif dalam bahasa Inggris untuk setiap adegan.
-ATURAN KERAS: JANGAN mengubah, menambah, mengurangi, atau memparafrase satu kata pun dari naskah asli pengguna. Kolom "narration" setiap adegan harus merupakan potongan PERSIS kata demi kata dari naskah pengguna secara berurutan.`;
-
-      const userPrompt =
-        state.tab === "topic"
-          ? `Topik video: ${state.topicOrScript.trim()}`
-          : `Naskah persis pengguna (pecah menjadi adegan tanpa mengubah kata apa pun):\n\n${state.topicOrScript.trim()}`;
-
-      const result = await generateJsonText<{
-        title?: string;
-        scenes?: Array<{
-          narration?: string;
-          imagePrompt?: string;
-          estimatedSec?: number;
-        }>;
-      }>({
-        prompt: userPrompt,
-        systemInstruction,
-        responseSchema: schema,
-        requiredKeys: ["scenes"],
+      const plan = await runNarratedAgentsPlan({
+        mode: state.tab,
+        topicOrScript: state.topicOrScript,
+        narrationStyle: state.narrationStyle,
+        narrationToneHint: selectedNarrationTone.toneHint,
+        styleName: selectedStyle.name,
+        styleSentence: selectedStyle.styleSentence,
+        durationSec: state.durationSec,
+        suggestedScenes,
+        orientation: state.orientation,
+        language: state.language,
+        visualDirection: state.visualDirection,
+        sharedBible,
         onFallbackModelUsed: ({ modelUsed }) => {
           setFallbackModelNotice(`Memakai model cadangan: ${modelUsed}`);
         },
       });
 
-      const scenes: NarratedScene[] = (result?.scenes ?? []).map((sc, idx) => ({
+      const scenes: NarratedScene[] = plan.scenes.map((sc, idx) => ({
         id: `sc_${crypto.randomUUID()}`,
-        narration: sc?.narration?.trim() || "",
-        imagePrompt: sc?.imagePrompt?.trim() || "",
-        estimatedSec: Math.max(3, Number(sc?.estimatedSec) || 6),
+        narration: sc.narration,
+        imagePrompt: sc.imagePrompt,
+        cameraAngle: sc.cameraAngle,
+        cameraMotion: sc.cameraMotion,
+        tempo: sc.tempo,
+        transitionNote: sc.transitionNote,
+        voiceDirection: sc.voiceDirection,
+        estimatedSec: sc.estimatedSec,
         motion: pickRandomMotion(idx),
       }));
 
@@ -349,7 +482,11 @@ ATURAN KERAS: JANGAN mengubah, menambah, mengurangi, atau memparafrase satu kata
       setState((prev) => ({
         ...prev,
         step: 2,
-        title: result?.title?.trim() || "Video Penjelas",
+        title: plan.title,
+        location: plan.bible.location,
+        lighting: plan.bible.lighting,
+        characters: plan.bible.characters,
+        criticReport: plan.criticReport,
         scenes,
         finalVideoAssetId: undefined,
       }));
@@ -360,10 +497,82 @@ ATURAN KERAS: JANGAN mengubah, menambah, mengurangi, atau memparafrase satu kata
           : "Gagal menulis rencana narasi. Silakan coba lagi."
       );
       setPlanErrorDetail(getErrorDetail(err));
+      setPlanErrorAgentId(isDeepInfraError(err) ? getErrorAgentId(err) ?? "penulis_cerita" : null);
     } finally {
       setPlanning(false);
     }
   };
+
+  const activeBible: AgentStoryBible = {
+    title: state.title || "Video Penjelas",
+    location: state.location ?? "",
+    lighting: state.lighting ?? "",
+    characters: state.characters ?? [],
+    sourceTool: "narrated-video",
+    updatedAt: Date.now(),
+  };
+
+  const buildScenePromptBundle = (
+    sc: NarratedScene,
+    index: number,
+    options?: { forceRebuild?: boolean }
+  ) => {
+    const tempo = sc.tempo ?? "sedang";
+    const voiceDir =
+      sc.voiceDirection ??
+      VoiceDirectorAgent.normalizeDirection(undefined, tempo, { sceneIndex: index });
+    const relevantChars = ConsistencyGuardAgent.detectRelevantCharacters(activeBible, [
+      sc.imagePrompt,
+      sc.narration,
+    ]);
+    return PromptEngineerAgent.buildBundle({
+      mode: "image",
+      subjectAndAction: sc.imagePrompt,
+      compositionOrCamera:
+        sc.cameraAngle || (index === 0 ? "Wide establishing shot" : "Medium shot"),
+      cameraMotion: sc.cameraMotion,
+      tempo,
+      transitionNote: sc.transitionNote,
+      styleSentence: selectedStyle.styleSentence,
+      aspectRatio: state.orientation,
+      visualDirection: state.visualDirection,
+      bible: activeBible,
+      projectLighting: state.lighting ?? "",
+      focusCharacterNames: relevantChars,
+      dialogueForVideo: sc.narration,
+      voiceBaseHint: selectedVoicePreset.styleHint,
+      voiceToneHint: selectedNarrationTone.toneHint,
+      voiceDirection: voiceDir,
+      language: state.language,
+      customImagePrompt: options?.forceRebuild ? undefined : sc.customImagePrompt,
+    });
+  };
+
+  const evaluateNarratedCritic = () =>
+    QualityCriticAgent.evaluatePlan({
+      items: state.scenes.map((sc, idx) => {
+        const bundle = buildScenePromptBundle(sc, idx);
+        const relevantChars = ConsistencyGuardAgent.detectRelevantCharacters(activeBible, [
+          sc.imagePrompt,
+          sc.narration,
+        ]);
+        return {
+          label: `Adegan ${idx + 1}`,
+          scenePrompt: sc.imagePrompt,
+          imagePrompt: bundle.imagePrompt,
+          styleSentence: selectedStyle.styleSentence,
+          aspectRatio: state.orientation,
+          ttsStylePrompt: bundle.ttsStylePrompt,
+          narration: sc.narration,
+          requireNarration: true,
+          expectedCharacterNames: relevantChars,
+          expectedCharacterTraits: pickExpectedCharacterTraits(activeBible, relevantChars),
+        };
+      }),
+      priorReport: state.criticReport,
+    });
+
+  const liveCriticReport = evaluateNarratedCritic();
 
   const updateScene = (id: string, patch: Partial<NarratedScene>) => {
     setState((prev) => ({
@@ -390,6 +599,17 @@ ATURAN KERAS: JANGAN mengubah, menambah, mengurangi, atau memparafrase satu kata
         id: `sc_${crypto.randomUUID()}`,
         narration: "",
         imagePrompt: "",
+        cameraAngle: DirectorAgent.pickVariedCameraAngle({
+          index: index + 1,
+          prevAngle: prev.scenes[index]?.cameraAngle,
+        }),
+        cameraMotion: DirectorAgent.normalizeCameraMotion(undefined, "sedang"),
+        tempo: "sedang",
+        transitionNote: "",
+        voiceDirection: VoiceDirectorAgent.normalizeDirection(undefined, "sedang", {
+          sceneIndex: index + 1,
+          prevEmotion: prev.scenes[index]?.voiceDirection?.emotion,
+        }),
         estimatedSec: 5,
         motion: pickRandomMotion(index + 1),
       });
@@ -407,15 +627,16 @@ ATURAN KERAS: JANGAN mengubah, menambah, mengurangi, atau memparafrase satu kata
   const countNeededCalls = () => {
     let imgCount = 0;
     let ttsCount = 0;
-    for (const sc of state.scenes) {
-      const fullPrompt = `${sc.imagePrompt.trim()}. Style: ${selectedStyle.styleSentence}`;
+    for (let i = 0; i < state.scenes.length; i++) {
+      const sc = state.scenes[i];
+      const fullPrompt = buildScenePromptBundle(sc, i).imagePrompt;
       if (!sc.imageAssetId || sc.renderedPrompt !== fullPrompt) {
         imgCount++;
       }
       if (
         !sc.audioAssetId ||
         sc.renderedNarration !== sc.narration.trim() ||
-        sc.renderedVoice !== state.voiceId
+        sc.renderedVoice !== selectedVoicePreset.id
       ) {
         ttsCount++;
       }
@@ -424,12 +645,15 @@ ATURAN KERAS: JANGAN mengubah, menambah, mengurangi, atau memparafrase satu kata
   };
 
   const handleRequestRender = async () => {
-    const valid = state.scenes.every(
-      (s) => s.narration.trim().length > 0 && s.imagePrompt.trim().length > 0
-    );
-    if (!valid) {
+    const preCheck = evaluateNarratedCritic();
+    if (countNeededCalls().imgCount > 0 && imageProviderStatus.missingDeepInfraKey) {
+      setProductionError(DEEPINFRA_MISSING_KEY_MESSAGE);
+      return;
+    }
+    if (!preCheck.passed) {
       setProductionError(
-        "Pastikan setiap adegan memiliki teks narasi dan prompt gambar sebelum dirender."
+        preCheck.issues[0] ||
+          "Rencana ditolak Kritikus. Lengkapi prompt adegan dan narasi sebelum render."
       );
       return;
     }
@@ -503,13 +727,23 @@ ATURAN KERAS: JANGAN mengubah, menambah, mengurangi, atau memparafrase satu kata
       }
 
       let backgroundMusic: { blob: Blob; volume: number } | undefined;
-      if (state.bgMusicEnabled && state.bgMusicAssetId) {
-        const bgAsset = await getAsset(state.bgMusicAssetId);
-        if (bgAsset?.blob) {
-          backgroundMusic = {
-            blob: bgAsset.blob,
-            volume: state.bgMusicVolume,
-          };
+      if (state.musicPreset !== "none") {
+        if (state.musicPreset === "custom" && state.bgMusicAssetId) {
+          const bgAsset = await getAsset(state.bgMusicAssetId);
+          if (bgAsset?.blob) {
+            backgroundMusic = {
+              blob: bgAsset.blob,
+              volume: state.bgMusicVolume,
+            };
+          }
+        } else if (state.musicPreset !== "custom") {
+          const synthBlob = await synthesizeMusicPresetWav(state.musicPreset);
+          if (synthBlob) {
+            backgroundMusic = {
+              blob: synthBlob,
+              volume: state.bgMusicVolume,
+            };
+          }
         }
       }
 
@@ -519,6 +753,7 @@ ATURAN KERAS: JANGAN mengubah, menambah, mengurangi, atau memparafrase satu kata
           aspectRatio: state.orientation,
           crossfadeSec: 0.4,
           captionsEnabled: state.captionsEnabled,
+          captionWordByWord: true,
           backgroundMusic,
         },
         (prog) => setRenderProgress(prog),
@@ -526,6 +761,20 @@ ATURAN KERAS: JANGAN mengubah, menambah, mengurangi, atau memparafrase satu kata
       );
 
       const videoAssetId = await saveAssetBlob(output.blob, "video");
+      let autoSavedAssetId: string | undefined;
+      try {
+        await addToLibrary({
+          title: state.title || "Narrated Video",
+          tool: "narrated-video",
+          kind: "video",
+          assetId: videoAssetId,
+          durationSec: output.durationSec,
+          aspectRatio: state.orientation,
+        });
+        autoSavedAssetId = videoAssetId;
+      } catch {
+        // Auto-save failure should not block previewing rendered video
+      }
       setFinalVideoBlob(output.blob);
       setTabInterrupted(Boolean(output.tabInterrupted));
       setState((prev) => ({
@@ -534,6 +783,7 @@ ATURAN KERAS: JANGAN mengubah, menambah, mengurangi, atau memparafrase satu kata
         finalVideoAssetId: videoAssetId,
         finalVideoExt: output.extension,
         finalVideoDurationSec: output.durationSec,
+        savedVideoAssetId: autoSavedAssetId ?? prev.savedVideoAssetId,
       }));
     } finally {
       setIsAssembling(false);
@@ -552,7 +802,8 @@ ATURAN KERAS: JANGAN mengubah, menambah, mengurangi, atau memparafrase satu kata
 
     for (let i = 0; i < updatedScenes.length; i++) {
       const sc = updatedScenes[i];
-      const fullPrompt = `${sc.imagePrompt.trim()}. Style: ${selectedStyle.styleSentence}`;
+      const bundle = buildScenePromptBundle(sc, i, { forceRebuild: true });
+      const fullPrompt = bundle.imagePrompt;
 
       const imgTaskId = `img:${sc.id}`;
       const needsImg =
@@ -564,6 +815,8 @@ ATURAN KERAS: JANGAN mengubah, menambah, mengurangi, atau memparafrase satu kata
         tasks.push({
           id: imgTaskId,
           label: `Gambar Adegan ${i + 1}`,
+          taskKind: "image",
+          noRetryOn429: true,
           run: async (sig) => {
             const { blob } = await generateImage({
               prompt: fullPrompt,
@@ -571,6 +824,13 @@ ATURAN KERAS: JANGAN mengubah, menambah, mengurangi, atau memparafrase satu kata
               signal: sig,
             });
             const assetId = await saveAssetBlob(blob, "image");
+            await addToLibrary({
+              title: `${state.title.trim() || "Narrated Video"} — Adegan ${i + 1}`,
+              tool: "narrated-video",
+              kind: "image",
+              assetId,
+              aspectRatio: state.orientation,
+            }).catch(() => {});
             sc.imageAssetId = assetId;
             sc.renderedPrompt = fullPrompt;
             setState((prev) => ({
@@ -590,24 +850,33 @@ ATURAN KERAS: JANGAN mengubah, menambah, mengurangi, atau memparafrase satu kata
         onlyTaskIds?.has(ttsTaskId) ||
         !sc.audioAssetId ||
         sc.renderedNarration !== sc.narration.trim() ||
-        sc.renderedVoice !== state.voiceId;
+        sc.renderedVoice !== selectedVoicePreset.id;
 
       if (needsTts) {
         tasks.push({
           id: ttsTaskId,
           label: `Suara Narasi Adegan ${i + 1}`,
+          taskKind: "tts",
+          noRetryOn429: true,
           run: async (sig) => {
             const { wavBlob, durationSec } = await generateTts({
               text: sc.narration.trim(),
-              voiceName: state.voiceId,
-              stylePrompt: `${selectedNarrationTone.toneHint}, spoken in ${state.language}`,
+              voiceName: selectedVoicePreset.engineVoiceId,
+              stylePrompt: bundle.ttsStylePrompt,
               signal: sig,
             });
             const assetId = await saveAssetBlob(wavBlob, "audio");
+            await addToLibrary({
+              title: `${state.title.trim() || "Narrated Video"} — Suara Adegan ${i + 1}`,
+              tool: "narrated-video",
+              kind: "audio",
+              assetId,
+              durationSec,
+            }).catch(() => {});
             sc.audioAssetId = assetId;
             sc.actualAudioSec = durationSec;
             sc.renderedNarration = sc.narration.trim();
-            sc.renderedVoice = state.voiceId;
+            sc.renderedVoice = selectedVoicePreset.id;
             setState((prev) => ({
               ...prev,
               scenes: prev.scenes.map((item) =>
@@ -617,7 +886,7 @@ ATURAN KERAS: JANGAN mengubah, menambah, mengurangi, atau memparafrase satu kata
                       audioAssetId: assetId,
                       actualAudioSec: durationSec,
                       renderedNarration: sc.renderedNarration,
-                      renderedVoice: state.voiceId,
+                      renderedVoice: selectedVoicePreset.id,
                     }
                   : item
               ),
@@ -632,12 +901,19 @@ ATURAN KERAS: JANGAN mengubah, menambah, mengurangi, atau memparafrase satu kata
         const res = await runQueue(tasks, {
           concurrency: 2,
           maxRetries: 3,
+          stopOnQuota: true,
           signal: controller.signal,
           onStateChange: (items) => setQueueItems(items),
         });
 
         if (res.cancelled) {
           setProductionError("Proses dibatalkan oleh pengguna.");
+          return;
+        }
+        if (res.quotaStopped) {
+          setProductionError(
+            res.quotaMessage || CostGuardAgent.friendlyQuotaStopMessage("image")
+          );
           return;
         }
         if (res.errors.size > 0) {
@@ -666,7 +942,32 @@ ATURAN KERAS: JANGAN mengubah, menambah, mengurangi, atau memparafrase satu kata
     const idx = state.scenes.findIndex((s) => s.id === sceneId);
     if (idx < 0) return;
     const sc = state.scenes[idx];
-    const fullPrompt = `${sc.imagePrompt.trim()}. Style: ${selectedStyle.styleSentence}`;
+    const bundle = buildScenePromptBundle(sc, idx, { forceRebuild: true });
+    const relevantChars = ConsistencyGuardAgent.detectRelevantCharacters(activeBible, [
+      sc.imagePrompt,
+      sc.narration,
+    ]);
+    const singleCheck = QualityCriticAgent.evaluatePlan({
+      items: [
+        {
+          label: `Adegan ${idx + 1}`,
+          scenePrompt: sc.imagePrompt,
+          imagePrompt: bundle.imagePrompt,
+          styleSentence: selectedStyle.styleSentence,
+          aspectRatio: state.orientation,
+          ttsStylePrompt: bundle.ttsStylePrompt,
+          narration: sc.narration,
+          requireNarration: true,
+          expectedCharacterNames: relevantChars,
+          expectedCharacterTraits: pickExpectedCharacterTraits(activeBible, relevantChars),
+        },
+      ],
+    });
+    if (!singleCheck.passed) {
+      setProductionError(singleCheck.issues[0] || singleCheck.summary);
+      return;
+    }
+    const fullPrompt = bundle.imagePrompt;
 
     setRegeneratingSceneId(sceneId);
     setProductionError("");
@@ -676,6 +977,13 @@ ATURAN KERAS: JANGAN mengubah, menambah, mengurangi, atau memparafrase satu kata
         aspectRatio: state.orientation,
       });
       const assetId = await saveAssetBlob(blob, "image");
+      await addToLibrary({
+        title: `${state.title.trim() || "Narrated Video"} — Adegan ${idx + 1}`,
+        tool: "narrated-video",
+        kind: "image",
+        assetId,
+        aspectRatio: state.orientation,
+      }).catch(() => {});
       const nextScenes = state.scenes.map((item) =>
         item.id === sceneId
           ? { ...item, imageAssetId: assetId, renderedPrompt: fullPrompt }
@@ -691,11 +999,71 @@ ATURAN KERAS: JANGAN mengubah, menambah, mengurangi, atau memparafrase satu kata
         await assembleTimelineFromState(nextScenes, controller.signal);
       }
     } catch (err) {
-      setProductionError(
-        err instanceof Error ? err.message : "Gagal membuat ulang gambar adegan."
-      );
+      if (CostGuardAgent.isQuotaExhaustedError(err)) {
+        setProductionError(CostGuardAgent.friendlyQuotaStopMessage("image"));
+      } else {
+        setProductionError(
+          err instanceof Error ? err.message : "Gagal membuat ulang gambar adegan."
+        );
+      }
     } finally {
       setRegeneratingSceneId(null);
+    }
+  };
+
+  const handleRenderSingleAudio = async (sceneId: string) => {
+    const idx = state.scenes.findIndex((s) => s.id === sceneId);
+    if (idx < 0) return;
+    const sc = state.scenes[idx];
+    const narrationText = sc.narration.trim();
+    if (!narrationText) {
+      setProductionError(
+        `Adegan ${idx + 1}: Teks narasi kosong — isi narasi sebelum render suara.`
+      );
+      return;
+    }
+
+    const bundle = buildScenePromptBundle(sc, idx);
+    setRenderingAudioSceneId(sceneId);
+    setProductionError("");
+    try {
+      const { wavBlob, durationSec } = await generateTts({
+        text: narrationText,
+        voiceName: selectedVoicePreset.engineVoiceId,
+        stylePrompt: bundle.ttsStylePrompt,
+      });
+      const assetId = await saveAssetBlob(wavBlob, "audio");
+      await addToLibrary({
+        title: `${state.title.trim() || "Narrated Video"} — Suara Adegan ${idx + 1}`,
+        tool: "narrated-video",
+        kind: "audio",
+        assetId,
+        durationSec,
+      }).catch(() => {});
+      setState((prev) => ({
+        ...prev,
+        scenes: prev.scenes.map((item) =>
+          item.id === sceneId
+            ? {
+                ...item,
+                audioAssetId: assetId,
+                actualAudioSec: durationSec,
+                renderedNarration: narrationText,
+                renderedVoice: selectedVoicePreset.id,
+              }
+            : item
+        ),
+      }));
+    } catch (err) {
+      if (CostGuardAgent.isQuotaExhaustedError(err)) {
+        setProductionError(CostGuardAgent.friendlyQuotaStopMessage("tts"));
+      } else {
+        setProductionError(
+          err instanceof Error ? err.message : "Gagal merender suara adegan."
+        );
+      }
+    } finally {
+      setRenderingAudioSceneId(null);
     }
   };
 
@@ -718,9 +1086,9 @@ ATURAN KERAS: JANGAN mengubah, menambah, mengurangi, atau memparafrase satu kata
   };
 
   const handleSaveToLibrary = async (blob: Blob, ext: "mp4" | "webm") => {
-    const assetId = await saveAssetBlob(blob, "video");
+    const assetId = state.finalVideoAssetId ?? (await saveAssetBlob(blob, "video"));
     await addToLibrary({
-      title: state.title || "Narrated Video",
+      title: state.title.trim() || "Narrated Video",
       tool: "narrated-video",
       kind: "video",
       assetId,
@@ -731,6 +1099,7 @@ ATURAN KERAS: JANGAN mengubah, menambah, mengurangi, atau memparafrase satu kata
       ...prev,
       finalVideoAssetId: assetId,
       finalVideoExt: ext,
+      savedVideoAssetId: assetId,
     }));
   };
 
@@ -741,7 +1110,11 @@ ATURAN KERAS: JANGAN mengubah, menambah, mengurangi, atau memparafrase satu kata
       return "Rakit ulang video (0 panggilan AI · skor biaya 0)";
     }
     const score = calculateCostScore({ image: imgCount, tts: ttsCount });
-    return `Render ${imgCount} gambar + ${ttsCount} suara (~${total} panggilan · skor biaya ${formatCostScore(score)})`;
+    const diSuffix =
+      imgCount > 0 && imageProviderStatus.isDeepInfra
+        ? ` ${imageProviderStatus.costSuffix(imgCount)}`
+        : "";
+    return `Render ${imgCount} gambar + ${ttsCount} suara (~${total} panggilan · skor biaya ${formatCostScore(score)})${diSuffix}`;
   })();
 
   const allScenesReady =
@@ -754,18 +1127,20 @@ ATURAN KERAS: JANGAN mengubah, menambah, mengurangi, atau memparafrase satu kata
         title="Narrated video"
         subtitle="Buat video penjelas multi-adegan dengan narasi suara AI, caption otomatis, dan musik latar."
         steps={[
-          { number: 1, label: "Topik" },
-          { number: 2, label: "Adegan" },
+          { number: 1, label: "Topic" },
+          { number: 2, label: "Scenes" },
         ]}
         currentStep={state.step}
         maxReachableStep={state.scenes.length > 0 ? 2 : 1}
         onStepClick={(num) => setState((p) => ({ ...p, step: num as 1 | 2 }))}
+        onBack={onBackToHub}
+        backLabel="← Story Studio"
       />
 
       {state.step === 1 && (
         <div className="space-y-6">
           <div className="rounded-2xl bg-[#11141B] border border-white/8 p-6 space-y-5">
-            <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-start justify-between gap-3">
               <div className="inline-flex p-1 rounded-xl bg-[#090B0F] border border-white/8">
                 <button
                   type="button"
@@ -776,7 +1151,7 @@ ATURAN KERAS: JANGAN mengubah, menambah, mengurangi, atau memparafrase satu kata
                       : "text-zinc-400 hover:text-zinc-200"
                   }`}
                 >
-                  Topik
+                  Topic
                 </button>
                 <button
                   type="button"
@@ -787,21 +1162,23 @@ ATURAN KERAS: JANGAN mengubah, menambah, mengurangi, atau memparafrase satu kata
                       : "text-zinc-400 hover:text-zinc-200"
                   }`}
                 >
-                  Naskah
+                  Script
                 </button>
               </div>
 
-              <div className="flex items-center gap-2">
-                <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-white/6 text-zinc-200 border border-white/10 hover:bg-white/10 cursor-pointer transition-colors whitespace-nowrap shrink-0">
-                  <Upload className="w-3.5 h-3.5" />
-                  <span>Unggah naskah (.txt)</span>
-                  <input
-                    type="file"
-                    accept=".txt,text/plain"
-                    className="hidden"
-                    onChange={handleUploadScriptTxt}
-                  />
-                </label>
+              <div className="flex flex-wrap items-start gap-2">
+                <ScriptUploadButton
+                  onExtracted={(text) => {
+                    setUploadError("");
+                    setPlanError("");
+                    setState((prev) => ({
+                      ...prev,
+                      topicOrScript: text,
+                      tab: "script",
+                    }));
+                  }}
+                  onError={setUploadError}
+                />
                 {state.scenes.length > 0 && (
                   <button
                     type="button"
@@ -815,10 +1192,16 @@ ATURAN KERAS: JANGAN mengubah, menambah, mengurangi, atau memparafrase satu kata
               </div>
             </div>
 
+            {uploadError && (
+              <p className="text-xs text-rose-300 bg-rose-500/10 border border-rose-500/20 rounded-lg px-3 py-2">
+                {uploadError}
+              </p>
+            )}
+
             {state.tab === "topic" && (
-              <div>
-                <span className="block text-xs font-medium text-zinc-400 mb-2">
-                  Gaya narasi
+              <div className="space-y-2">
+                <span className="block text-xs font-medium text-zinc-400">
+                  Kategori ide
                 </span>
                 <div className="flex flex-wrap gap-2">
                   {NARRATION_STYLES.map((ns) => {
@@ -841,6 +1224,21 @@ ATURAN KERAS: JANGAN mengubah, menambah, mengurangi, atau memparafrase satu kata
                     );
                   })}
                 </div>
+                <div className="flex flex-wrap items-center gap-2 text-xs text-zinc-400">
+                  <span>Contoh siap pakai:</span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setState((p) => ({
+                        ...p,
+                        topicOrScript: selectedNarrationTone.sampleIdea,
+                      }))
+                    }
+                    className="text-left text-blue-300 hover:text-blue-200 underline underline-offset-2"
+                  >
+                    &ldquo;{selectedNarrationTone.sampleIdea}&rdquo;
+                  </button>
+                </div>
               </div>
             )}
 
@@ -848,7 +1246,7 @@ ATURAN KERAS: JANGAN mengubah, menambah, mengurangi, atau memparafrase satu kata
               <label className="block text-sm font-medium text-zinc-200 mb-2">
                 {state.tab === "topic"
                   ? "Ide atau topik video"
-                  : "Naskah lengkap (dibaca persis apa adanya)"}
+                  : "Naskah penuh (dinarasikan persis & diberi caption kata per kata)"}
               </label>
               <textarea
                 rows={5}
@@ -859,41 +1257,34 @@ ATURAN KERAS: JANGAN mengubah, menambah, mengurangi, atau memparafrase satu kata
                 placeholder={
                   state.tab === "topic"
                     ? "Video ini tentang apa? mis. Kenapa kita bermimpi?"
-                    : "Tempel naskah lengkap di sini. AI tidak akan mengubah satu kata pun dan hanya membagi adegan serta membuat prompt gambarnya."
+                    : "Tempel narasi penuh di sini. AI membagi menjadi adegan tanpa mengubah kata apa pun, lalu dinarasikan dan diberi caption kata per kata."
                 }
                 className="w-full rounded-xl bg-[#090B0F] border border-white/10 px-4 py-3 text-sm text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-blue-500 leading-relaxed"
               />
             </div>
 
             <StylePicker
-              label="Gaya visual"
+              label="Style"
               options={NARRATED_STYLES}
               selectedId={state.styleId}
               onChange={(styleId) => setState((p) => ({ ...p, styleId }))}
             />
 
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-1">
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 pt-1">
               {state.tab === "topic" && (
-                <div>
+                <div className="lg:col-span-8">
                   <label className="block text-sm font-medium text-zinc-200 mb-2">
-                    Target durasi
+                    Length
                   </label>
-                  <div className="grid grid-cols-4 gap-2">
-                    {(
-                      [
-                        { val: 30, label: "30 detik" },
-                        { val: 60, label: "1 menit" },
-                        { val: 120, label: "2 menit" },
-                        { val: 180, label: "3 menit" },
-                      ] as Array<{ val: DurationOption; label: string }>
-                    ).map((d) => (
+                  <div className="grid grid-cols-4 sm:grid-cols-7 gap-2">
+                    {NARRATED_LENGTH_OPTIONS.map((d) => (
                       <button
                         key={d.val}
                         type="button"
                         onClick={() =>
                           setState((p) => ({ ...p, durationSec: d.val }))
                         }
-                        className={`px-3 py-2 rounded-lg text-xs font-medium border transition-colors whitespace-nowrap shrink-0 ${
+                        className={`px-2.5 py-2 rounded-lg text-xs font-medium border transition-colors whitespace-nowrap shrink-0 ${
                           state.durationSec === d.val
                             ? "bg-blue-600/20 border-blue-500/60 text-blue-300"
                             : "bg-[#090B0F] border-white/8 text-zinc-300 hover:border-white/18"
@@ -906,15 +1297,15 @@ ATURAN KERAS: JANGAN mengubah, menambah, mengurangi, atau memparafrase satu kata
                 </div>
               )}
 
-              <div>
+              <div className={state.tab === "topic" ? "lg:col-span-4" : "lg:col-span-6"}>
                 <label className="block text-sm font-medium text-zinc-200 mb-2">
-                  Orientasi layar
+                  Format
                 </label>
                 <div className="grid grid-cols-2 gap-2">
                   {(
                     [
-                      { val: "16:9", label: "16:9 (Lanskap)" },
-                      { val: "9:16", label: "9:16 (Vertikal)" },
+                      { val: "16:9", label: "16:9 (Default)" },
+                      { val: "9:16", label: "9:16" },
                     ] as Array<{ val: OrientationOption; label: string }>
                   ).map((o) => (
                     <button
@@ -936,6 +1327,246 @@ ATURAN KERAS: JANGAN mengubah, menambah, mengurangi, atau memparafrase satu kata
               </div>
             </div>
 
+            {/* Voice tier & presets, Music, Captions */}
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-5 pt-2 border-t border-white/8">
+              <div className="space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-sm font-medium text-zinc-200">
+                    Voice
+                  </span>
+                  <div className="inline-flex p-0.5 rounded-lg bg-[#090B0F] border border-white/8">
+                    {(
+                      [
+                        { id: "standard", label: "Standard" },
+                        { id: "premium", label: "Premium" },
+                      ] as Array<{ id: NarratedVoiceTier; label: string }>
+                    ).map((tier) => (
+                      <button
+                        key={tier.id}
+                        type="button"
+                        onClick={() => {
+                          const firstInTier = NARRATED_VOICE_PRESETS.find(
+                            (v) => v.tier === tier.id
+                          );
+                          setState((p) => ({
+                            ...p,
+                            voiceTier: tier.id,
+                            voicePresetId:
+                              firstInTier && selectedVoicePreset.tier !== tier.id
+                                ? firstInTier.id
+                                : p.voicePresetId,
+                          }));
+                        }}
+                        className={`px-3 py-1 rounded-md text-xs font-medium transition-colors whitespace-nowrap ${
+                          state.voiceTier === tier.id
+                            ? "bg-blue-600 text-white"
+                            : "text-zinc-400 hover:text-zinc-200"
+                        }`}
+                      >
+                        {tier.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="space-y-1.5">
+                  {NARRATED_VOICE_PRESETS.filter(
+                    (v) => v.tier === state.voiceTier
+                  ).map((voice) => {
+                    const active = selectedVoicePreset.id === voice.id;
+                    return (
+                      <div
+                        key={voice.id}
+                        className={`flex items-center justify-between gap-2 px-3 py-2 rounded-lg border transition-colors ${
+                          active
+                            ? "bg-blue-600/15 border-blue-500/50"
+                            : "bg-[#090B0F] border-white/8"
+                        }`}
+                      >
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setState((p) => ({
+                              ...p,
+                              voiceTier: voice.tier,
+                              voicePresetId: voice.id,
+                            }))
+                          }
+                          className="text-left flex-1 min-w-0"
+                        >
+                          <div className="text-sm font-medium text-zinc-100">
+                            {voice.name}
+                          </div>
+                          <div className="text-xs text-zinc-400 truncate">
+                            {voice.description}
+                          </div>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={previewingVoice !== null}
+                          onClick={() => handlePreviewVoice(voice.id)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium bg-white/6 text-zinc-200 hover:bg-white/12 disabled:opacity-50 transition-colors whitespace-nowrap shrink-0"
+                        >
+                          {previewingVoice === voice.id ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : (
+                            <Volume2 className="w-3.5 h-3.5" />
+                          )}
+                          <span>Contoh</span>
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+
+                <p className="text-[11px] text-zinc-400 bg-[#090B0F] border border-white/8 rounded-lg px-3 py-2 leading-relaxed">
+                  Catatan jujur: Pilihan suara <strong>Standard</strong> dan{" "}
+                  <strong>Premium</strong> saat ini memakai model TTS DeepInfra yang sama; setiap nama membedakan karakter vokal lewat kombinasi profil suara dasar dan arahan gaya baca, bukan mesin suara berbayar terpisah.
+                </p>
+
+                {voicePreviewError && (
+                  <p className="text-xs text-rose-400">{voicePreviewError}</p>
+                )}
+              </div>
+
+              <div className="space-y-4">
+                {/* Music */}
+                <div className="space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-sm font-medium text-zinc-200">
+                      Music
+                    </span>
+                    <label className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium bg-white/6 text-zinc-200 border border-white/10 hover:bg-white/10 cursor-pointer transition-colors whitespace-nowrap shrink-0">
+                      <Music className="w-3.5 h-3.5" />
+                      <span>
+                        {state.musicPreset === "custom" && state.bgMusicName
+                          ? `Kustom: ${state.bgMusicName}`
+                          : "Unggah audio sendiri"}
+                      </span>
+                      <input
+                        type="file"
+                        accept="audio/*"
+                        className="hidden"
+                        onChange={handleUploadMusic}
+                      />
+                    </label>
+                  </div>
+
+                  <div className="space-y-1.5">
+                    {NARRATED_MUSIC_PRESETS.map((preset) => {
+                      const active = state.musicPreset === preset.id;
+                      const isPlayingThis = previewingMusic === preset.id;
+                      return (
+                        <div
+                          key={preset.id}
+                          className={`flex items-center justify-between gap-2 px-3 py-2 rounded-lg border transition-colors ${
+                            active
+                              ? "bg-blue-600/15 border-blue-500/50"
+                              : "bg-[#090B0F] border-white/8"
+                          }`}
+                        >
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setState((p) => ({
+                                ...p,
+                                musicPreset: preset.id,
+                                bgMusicEnabled: preset.id !== "none",
+                              }))
+                            }
+                            className="text-left flex-1 min-w-0"
+                          >
+                            <div className="text-sm font-medium text-zinc-100">
+                              {preset.name}
+                            </div>
+                            <div className="text-xs text-zinc-400 truncate">
+                              {preset.description}
+                            </div>
+                          </button>
+                          {preset.id !== "none" && (
+                            <button
+                              type="button"
+                              onClick={() => handlePreviewMusic(preset.id)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium bg-white/6 text-zinc-200 hover:bg-white/12 transition-colors whitespace-nowrap shrink-0"
+                            >
+                              <Play className="w-3 h-3" />
+                              <span>{isPlayingThis ? "Stop" : "Dengar"}</span>
+                            </button>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+
+                  {state.musicPreset !== "none" && (
+                    <div>
+                      <div className="flex items-center justify-between text-xs text-zinc-400 mb-1">
+                        <span>Volume musik latar</span>
+                        <span className="font-mono tabular-nums">
+                          {Math.round(state.bgMusicVolume * 100)}%
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        min={5}
+                        max={50}
+                        value={Math.round(state.bgMusicVolume * 100)}
+                        onChange={(e) =>
+                          setState((p) => ({
+                            ...p,
+                            bgMusicVolume: Number(e.target.value) / 100,
+                          }))
+                        }
+                        className="w-full accent-blue-500"
+                      />
+                    </div>
+                  )}
+                </div>
+
+                {/* Captions */}
+                <div className="space-y-2 pt-2 border-t border-white/8">
+                  <div className="flex items-center justify-between">
+                    <div>
+                      <span className="block text-sm font-medium text-zinc-200">
+                        Captions
+                      </span>
+                      <span className="text-xs text-zinc-400">
+                        Menampilkan caption kata per kata saat video dirakit.
+                      </span>
+                    </div>
+                    <div className="inline-flex p-0.5 rounded-lg bg-[#090B0F] border border-white/8">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setState((p) => ({ ...p, captionsEnabled: true }))
+                        }
+                        className={`px-3 py-1 rounded-md text-xs font-medium transition-colors whitespace-nowrap ${
+                          state.captionsEnabled
+                            ? "bg-blue-600 text-white"
+                            : "text-zinc-400 hover:text-zinc-200"
+                        }`}
+                      >
+                        On
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setState((p) => ({ ...p, captionsEnabled: false }))
+                        }
+                        className={`px-3 py-1 rounded-md text-xs font-medium transition-colors whitespace-nowrap ${
+                          !state.captionsEnabled
+                            ? "bg-blue-600 text-white"
+                            : "text-zinc-400 hover:text-zinc-200"
+                        }`}
+                      >
+                        Off
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+
             <div className="border-t border-white/8 pt-4">
               <button
                 type="button"
@@ -947,158 +1578,56 @@ ATURAN KERAS: JANGAN mengubah, menambah, mengurangi, atau memparafrase satu kata
                 ) : (
                   <ChevronDown className="w-4 h-4 text-zinc-400" />
                 )}
-                <span>Lainnya (Bahasa, Suara, Musik latar, Caption)</span>
+                <span>Lainnya (Language & Visual direction)</span>
               </button>
 
               {moreOpen && (
-                <div className="mt-4 grid grid-cols-1 md:grid-cols-2 gap-5 pt-2">
-                  <div className="space-y-4">
-                    <div>
-                      <label className="block text-xs font-medium text-zinc-400 mb-1.5">
-                        Bahasa narasi
-                      </label>
-                      <select
-                        value={state.language}
-                        onChange={(e) =>
-                          setState((p) => ({ ...p, language: e.target.value }))
-                        }
-                        className="w-full rounded-lg bg-[#090B0F] border border-white/10 px-3 py-2 text-sm text-zinc-100 focus:outline-none focus:border-blue-500"
-                      >
-                        {LANGUAGES.map((lang) => (
-                          <option key={lang} value={lang}>
-                            {lang}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-
-                    <div className="space-y-2">
-                      <label className="flex items-center gap-2.5 text-sm text-zinc-200 cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={state.captionsEnabled}
-                          onChange={(e) =>
-                            setState((p) => ({
-                              ...p,
-                              captionsEnabled: e.target.checked,
-                            }))
-                          }
-                          className="rounded border-white/20 bg-[#090B0F] text-blue-600 focus:ring-blue-500"
-                        />
-                        <span>Tampilkan caption (3–5 kata di bawah layar)</span>
-                      </label>
-
-                      <label className="flex items-center gap-2.5 text-sm text-zinc-200 cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={state.bgMusicEnabled}
-                          onChange={(e) =>
-                            setState((p) => ({
-                              ...p,
-                              bgMusicEnabled: e.target.checked,
-                            }))
-                          }
-                          className="rounded border-white/20 bg-[#090B0F] text-blue-600 focus:ring-blue-500"
-                        />
-                        <span>Musik latar</span>
-                      </label>
-
-                      {state.bgMusicEnabled && (
-                        <div className="pl-6 space-y-2.5 pt-1">
-                          <div className="flex flex-wrap items-center gap-2">
-                            <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-white/6 text-zinc-200 border border-white/10 hover:bg-white/10 cursor-pointer transition-colors whitespace-nowrap shrink-0">
-                              <Music className="w-3.5 h-3.5" />
-                              <span>
-                                {state.bgMusicName
-                                  ? `Ganti musik (${state.bgMusicName})`
-                                  : "Unggah file musik"}
-                              </span>
-                              <input
-                                type="file"
-                                accept="audio/*"
-                                className="hidden"
-                                onChange={handleUploadMusic}
-                              />
-                            </label>
-                          </div>
-
-                          <div>
-                            <div className="flex items-center justify-between text-xs text-zinc-400 mb-1">
-                              <span>Volume musik latar</span>
-                              <span className="font-mono tabular-nums">
-                                {Math.round(state.bgMusicVolume * 100)}%
-                              </span>
-                            </div>
-                            <input
-                              type="range"
-                              min={0}
-                              max={50}
-                              value={Math.round(state.bgMusicVolume * 100)}
-                              onChange={(e) =>
-                                setState((p) => ({
-                                  ...p,
-                                  bgMusicVolume: Number(e.target.value) / 100,
-                                }))
-                              }
-                              className="w-full accent-blue-500"
-                            />
-                          </div>
-                        </div>
-                      )}
-                    </div>
+                <div className="mt-4 grid grid-cols-1 md:grid-cols-2 gap-4 pt-1">
+                  <div>
+                    <label className="block text-xs font-medium text-zinc-400 mb-1.5">
+                      Language / Bahasa
+                    </label>
+                    <select
+                      value={normalizeLanguageOption(state.language)}
+                      onChange={(e) =>
+                        setState((p) => ({ ...p, language: e.target.value }))
+                      }
+                      className="w-full rounded-lg bg-[#090B0F] border border-white/10 px-3 py-2 text-sm text-zinc-100 focus:outline-none focus:border-blue-500"
+                    >
+                      {SUPPORTED_LANGUAGES.map((lang) => (
+                        <option key={lang} value={lang}>
+                          {lang}
+                        </option>
+                      ))}
+                    </select>
                   </div>
 
-                  <div className="space-y-2">
-                    <span className="block text-xs font-medium text-zinc-400">
-                      Pilihan suara narator
+                  <div>
+                    <label className="block text-xs font-medium text-zinc-400 mb-1.5">
+                      Visual direction (opsional)
+                    </label>
+                    <input
+                      type="text"
+                      value={state.visualDirection ?? ""}
+                      onChange={(e) =>
+                        setState((p) => ({ ...p, visualDirection: e.target.value }))
+                      }
+                      placeholder="cahaya sore hangat, komposisi bersih, fokus objek"
+                      className="w-full rounded-lg bg-[#090B0F] border border-white/10 px-3 py-2 text-sm text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-blue-500"
+                    />
+                  </div>
+
+                  <label className="md:col-span-2 inline-flex items-center gap-2 text-xs text-zinc-300 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={useSharedBibleHint}
+                      onChange={(e) => setUseSharedBibleHint(e.target.checked)}
+                      className="rounded border-white/20 bg-[#090B0F] text-blue-600"
+                    />
+                    <span>
+                      Ikuti Buku Karakter &amp; Lokasi Bersama lintas tab (Penjaga Konsistensi) jika tersedia
                     </span>
-                    <div className="space-y-1.5">
-                      {TTS_VOICES.map((voice) => {
-                        const active = state.voiceId === voice.id;
-                        return (
-                          <div
-                            key={voice.id}
-                            className={`flex items-center justify-between gap-2 px-3 py-2 rounded-lg border transition-colors ${
-                              active
-                                ? "bg-blue-600/15 border-blue-500/50"
-                                : "bg-[#090B0F] border-white/8"
-                            }`}
-                          >
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setState((p) => ({ ...p, voiceId: voice.id }))
-                              }
-                              className="text-left flex-1 min-w-0"
-                            >
-                              <div className="text-sm font-medium text-zinc-100">
-                                {voice.name}
-                              </div>
-                              <div className="text-xs text-zinc-400 truncate">
-                                {voice.description}
-                              </div>
-                            </button>
-                            <button
-                              type="button"
-                              disabled={previewingVoice !== null}
-                              onClick={() => handlePreviewVoice(voice.id)}
-                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium bg-white/6 text-zinc-200 hover:bg-white/12 disabled:opacity-50 transition-colors whitespace-nowrap shrink-0"
-                            >
-                              {previewingVoice === voice.id ? (
-                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                              ) : (
-                                <Volume2 className="w-3.5 h-3.5" />
-                              )}
-                              <span>Dengar contoh</span>
-                            </button>
-                          </div>
-                        );
-                      })}
-                    </div>
-                    {voicePreviewError && (
-                      <p className="text-xs text-rose-400">{voicePreviewError}</p>
-                    )}
-                  </div>
+                  </label>
                 </div>
               )}
             </div>
@@ -1113,14 +1642,16 @@ ATURAN KERAS: JANGAN mengubah, menambah, mengurangi, atau memparafrase satu kata
               <div className="rounded-xl bg-rose-500/10 border border-rose-500/25 px-4 py-3 space-y-2">
                 <div className="flex items-center justify-between gap-3">
                   <p className="text-sm text-rose-300">{planError}</p>
-                  <button
-                    type="button"
-                    disabled={planning}
-                    onClick={handleWriteNarration}
-                    className="px-3 py-1 rounded-lg text-xs font-medium bg-rose-500/20 text-rose-200 hover:bg-rose-500/30 disabled:opacity-50 whitespace-nowrap shrink-0"
-                  >
-                    {planning ? "Mencoba..." : "Coba lagi"}
-                  </button>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      disabled={planning}
+                      onClick={handleWriteNarration}
+                      className="px-3 py-1 rounded-lg text-xs font-medium bg-rose-500/20 text-rose-200 hover:bg-rose-500/30 disabled:opacity-50 whitespace-nowrap shrink-0"
+                    >
+                      {planning ? "Mencoba..." : "Coba lagi"}
+                    </button>
+                  </div>
                 </div>
                 {planErrorDetail && (
                   <details className="text-xs text-rose-200/80">
@@ -1135,7 +1666,17 @@ ATURAN KERAS: JANGAN mengubah, menambah, mengurangi, atau memparafrase satu kata
 
             <div className="flex flex-wrap items-center justify-between gap-4 pt-2">
               <p className="text-xs text-zinc-400">
-                Langkah 1 hanya memakai model teks berbiaya rendah sebelum membuat gambar atau suara.
+                {(() => {
+                  if (state.tab === "script") {
+                    return "Langkah 1 memakai 1 panggilan teks (skor biaya 0,2) untuk memecah naskah menjadi adegan.";
+                  }
+                  const estScenes = estimateSceneCountForDuration(state.durationSec);
+                  const stage2Score = calculateCostScore({
+                    image: estScenes,
+                    tts: estScenes,
+                  });
+                  return `Langkah 1 memakai 1 panggilan teks (skor biaya 0,2). Perkiraan tahap 2 (${state.durationSec} dtk ≈ ${estScenes} adegan): skor biaya ${formatCostScore(stage2Score)}.`;
+                })()}
               </p>
               <button
                 type="button"
@@ -1151,7 +1692,7 @@ ATURAN KERAS: JANGAN mengubah, menambah, mengurangi, atau memparafrase satu kata
                 <span>
                   {planning
                     ? "Menyusun narasi..."
-                    : `${estimateTextPlanCost("Tulis narasi (~1 panggilan AI)").label}`}
+                    : estimateTextPlanCost("Tulis narasi").label}
                 </span>
               </button>
             </div>
@@ -1196,9 +1737,21 @@ ATURAN KERAS: JANGAN mengubah, menambah, mengurangi, atau memparafrase satu kata
               )}
               <button
                 type="button"
-                disabled={isProducing || state.scenes.length === 0}
+                disabled={
+                  isProducing ||
+                  state.scenes.length === 0 ||
+                  !liveCriticReport.passed ||
+                  (countNeededCalls().imgCount > 0 && imageProviderStatus.missingDeepInfraKey)
+                }
                 onClick={handleRequestRender}
-                className="inline-flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-semibold bg-blue-600 text-white hover:bg-blue-500 disabled:opacity-50 transition-colors whitespace-nowrap shrink-0"
+                title={
+                  countNeededCalls().imgCount > 0 && imageProviderStatus.missingDeepInfraKey
+                    ? DEEPINFRA_MISSING_KEY_MESSAGE
+                    : !liveCriticReport.passed
+                    ? liveCriticReport.issues[0] || "Perbaiki masalah Kritikus terlebih dahulu"
+                    : undefined
+                }
+                className="inline-flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-semibold bg-blue-600 text-white hover:bg-blue-500 disabled:opacity-50 disabled:cursor-not-allowed transition-colors whitespace-nowrap shrink-0"
               >
                 {isProducing ? (
                   <Loader2 className="w-4 h-4 animate-spin" />
@@ -1210,12 +1763,182 @@ ATURAN KERAS: JANGAN mengubah, menambah, mengurangi, atau memparafrase satu kata
             </div>
           </div>
 
+          <DeepInfraMissingKeyNotice
+            missingKey={countNeededCalls().imgCount > 0 && imageProviderStatus.missingDeepInfraKey}
+          />
+
+          {!liveCriticReport.passed && (
+            <div className="rounded-xl bg-rose-500/10 border border-rose-500/30 px-4 py-2.5 text-xs text-rose-200">
+              <strong className="text-rose-300">Ditahan Kritikus:</strong>{" "}
+              {liveCriticReport.issues[0]}
+            </div>
+          )}
+
           <p className="text-xs text-zinc-400">
-            Gaya terpilih: <span className="text-zinc-200 font-medium">{selectedStyle.name}</span> · Suara:{" "}
-            <span className="text-zinc-200 font-medium">{state.voiceId}</span> · Rasio:{" "}
-            <span className="text-zinc-200 font-mono">{state.orientation}</span> ·{" "}
+            Style: <span className="text-zinc-200 font-medium">{selectedStyle.name}</span> · Voice:{" "}
+            <span className="text-zinc-200 font-medium">
+              {selectedVoicePreset.name} ({selectedVoicePreset.tier})
+            </span>{" "}
+            · Music:{" "}
+            <span className="text-zinc-200 font-medium">
+              {state.musicPreset === "custom"
+                ? state.bgMusicName || "Kustom"
+                : NARRATED_MUSIC_PRESETS.find((m) => m.id === state.musicPreset)?.name ?? "Soft piano"}
+            </span>{" "}
+            · Captions:{" "}
+            <span className="text-zinc-200 font-medium">
+              {state.captionsEnabled ? "On (kata per kata)" : "Off"}
+            </span>{" "}
+            · Rasio: <span className="text-zinc-200 font-mono">{state.orientation}</span> ·{" "}
             <span className="text-amber-300 font-medium">Biarkan tab ini terlihat sampai render selesai.</span>
           </p>
+
+          {(() => {
+            const { imgCount, ttsCount } = countNeededCalls();
+            void sharedBibleRev;
+            const sharedBible = loadSharedStoryBible();
+            return (
+              <AgentPlanSummaryCard
+                toolLabel="Narrated video"
+                bible={activeBible}
+                sharedBible={sharedBible}
+                projectLighting={state.lighting ?? ""}
+                criticReport={liveCriticReport}
+                preGenCheck={{
+                  passed: liveCriticReport.passed,
+                  warnings: liveCriticReport.issues,
+                  checkedItems: state.scenes.length,
+                }}
+                costSummary={CostGuardAgent.summarizePlanCost({
+                  images: imgCount,
+                  tts: ttsCount,
+                })}
+                sharedSyncedNotice={sharedSyncedNotice}
+                onSyncSharedBible={() => {
+                  saveSharedStoryBible(activeBible);
+                  setSharedBibleRev((r) => r + 1);
+                  setSharedSyncedNotice("Tersinkron ke Buku Bersama");
+                  setTimeout(() => setSharedSyncedNotice(""), 2500);
+                }}
+              />
+            );
+          })()}
+
+          {/* Buku Karakter & Lokasi (Penjaga Konsistensi Narrated video) */}
+          <details className="rounded-xl bg-[#11141B] border border-white/8 p-4">
+            <summary className="cursor-pointer text-sm font-semibold text-zinc-100 select-none">
+              Buku Karakter &amp; Lokasi ({(state.characters ?? []).length} karakter) — Penjaga Konsistensi
+            </summary>
+            <div className="mt-4 space-y-4">
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
+                <div>
+                  <label className="block text-zinc-400 mb-1">Lokasi utama</label>
+                  <input
+                    type="text"
+                    value={state.location ?? ""}
+                    onChange={(e) =>
+                      setState((p) => ({ ...p, location: e.target.value }))
+                    }
+                    className="w-full rounded-lg bg-[#090B0F] border border-white/10 px-3 py-2 text-zinc-100 focus:outline-none focus:border-blue-500"
+                  />
+                </div>
+                <div>
+                  <label className="block text-zinc-400 mb-1">Pencahayaan &amp; suasana</label>
+                  <input
+                    type="text"
+                    value={state.lighting ?? ""}
+                    onChange={(e) =>
+                      setState((p) => ({ ...p, lighting: e.target.value }))
+                    }
+                    className="w-full rounded-lg bg-[#090B0F] border border-white/10 px-3 py-2 text-zinc-100 focus:outline-none focus:border-blue-500"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                {(state.characters ?? []).map((ch) => (
+                  <div
+                    key={ch.id}
+                    className="rounded-lg bg-[#090B0F] border border-white/8 p-3 space-y-2 text-xs"
+                  >
+                    <input
+                      type="text"
+                      value={ch.name}
+                      onChange={(e) =>
+                        setState((p) => ({
+                          ...p,
+                          characters: (p.characters ?? []).map((item) =>
+                            item.id === ch.id ? { ...item, name: e.target.value } : item
+                          ),
+                        }))
+                      }
+                      className="font-semibold text-zinc-100 bg-transparent border-b border-white/10 pb-0.5 w-full focus:outline-none focus:border-blue-500"
+                    />
+                    <div className="grid grid-cols-2 gap-2">
+                      <input
+                        type="text"
+                        value={ch.face}
+                        placeholder="Wajah"
+                        onChange={(e) =>
+                          setState((p) => ({
+                            ...p,
+                            characters: (p.characters ?? []).map((item) =>
+                              item.id === ch.id ? { ...item, face: e.target.value } : item
+                            ),
+                          }))
+                        }
+                        className="rounded bg-[#11141B] border border-white/8 px-2 py-1 text-zinc-200"
+                      />
+                      <input
+                        type="text"
+                        value={ch.hair}
+                        placeholder="Rambut"
+                        onChange={(e) =>
+                          setState((p) => ({
+                            ...p,
+                            characters: (p.characters ?? []).map((item) =>
+                              item.id === ch.id ? { ...item, hair: e.target.value } : item
+                            ),
+                          }))
+                        }
+                        className="rounded bg-[#11141B] border border-white/8 px-2 py-1 text-zinc-200"
+                      />
+                      <input
+                        type="text"
+                        value={ch.outfit}
+                        placeholder="Pakaian"
+                        onChange={(e) =>
+                          setState((p) => ({
+                            ...p,
+                            characters: (p.characters ?? []).map((item) =>
+                              item.id === ch.id ? { ...item, outfit: e.target.value } : item
+                            ),
+                          }))
+                        }
+                        className="rounded bg-[#11141B] border border-white/8 px-2 py-1 text-zinc-200"
+                      />
+                      <input
+                        type="text"
+                        value={ch.signatureColors}
+                        placeholder="Warna ciri"
+                        onChange={(e) =>
+                          setState((p) => ({
+                            ...p,
+                            characters: (p.characters ?? []).map((item) =>
+                              item.id === ch.id
+                                ? { ...item, signatureColors: e.target.value }
+                                : item
+                            ),
+                          }))
+                        }
+                        className="rounded bg-[#11141B] border border-white/8 px-2 py-1 text-zinc-200"
+                      />
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </details>
 
           {fallbackModelNotice && (
             <div className="rounded-xl bg-amber-500/10 border border-amber-500/25 px-4 py-2.5 text-xs text-amber-200">
@@ -1280,17 +2003,19 @@ ATURAN KERAS: JANGAN mengubah, menambah, mengurangi, atau memparafrase satu kata
           )}
 
           {productionError && (
-            <div className="rounded-xl bg-rose-500/10 border border-rose-500/25 px-4 py-3 flex items-center justify-between gap-3">
+            <div className="rounded-xl bg-rose-500/10 border border-rose-500/25 px-4 py-3 flex flex-wrap items-center justify-between gap-3">
               <p className="text-sm text-rose-300">{productionError}</p>
-              {!isProducing && (
-                <button
-                  type="button"
-                  onClick={handleRequestRender}
-                  className="px-3 py-1 rounded-lg text-xs font-medium bg-rose-500/20 text-rose-200 hover:bg-rose-500/30 whitespace-nowrap shrink-0"
-                >
-                  Coba lagi
-                </button>
-              )}
+              <div className="flex items-center gap-2">
+                {!isProducing && (
+                  <button
+                    type="button"
+                    onClick={handleRequestRender}
+                    className="px-3 py-1.5 rounded-lg text-xs font-medium bg-rose-500/20 text-rose-200 hover:bg-rose-500/30 whitespace-nowrap shrink-0"
+                  >
+                    Coba lagi
+                  </button>
+                )}
+              </div>
             </div>
           )}
 
@@ -1302,6 +2027,9 @@ ATURAN KERAS: JANGAN mengubah, menambah, mengurangi, atau memparafrase satu kata
               durationSec={state.finalVideoDurationSec ?? 0}
               aspectRatio={state.orientation}
               tabInterrupted={tabInterrupted}
+              alreadySaved={Boolean(
+                state.finalVideoAssetId && state.savedVideoAssetId === state.finalVideoAssetId
+              )}
               onSaveToLibrary={handleSaveToLibrary}
               onConvertedMp4={async (mp4Blob) => {
                 const assetId = await saveAssetBlob(mp4Blob, "video");
@@ -1344,7 +2072,7 @@ ATURAN KERAS: JANGAN mengubah, menambah, mengurangi, atau memparafrase satu kata
                           }
                         }
                       }
-                      if (state.bgMusicEnabled && state.bgMusicAssetId) {
+                      if (state.musicPreset === "custom" && state.bgMusicAssetId) {
                         const bgAsset = await getAsset(state.bgMusicAssetId);
                         if (bgAsset?.blob) {
                           bridgeClips.push({
@@ -1352,6 +2080,17 @@ ATURAN KERAS: JANGAN mengubah, menambah, mengurangi, atau memparafrase satu kata
                             blob: bgAsset.blob,
                             durationSec: state.finalVideoDurationSec || 10,
                             name: state.bgMusicName || "Musik-Latar.mp3",
+                            track: "MUS",
+                          });
+                        }
+                      } else if (state.musicPreset !== "none" && state.musicPreset !== "custom") {
+                        const synthBlob = await synthesizeMusicPresetWav(state.musicPreset);
+                        if (synthBlob) {
+                          bridgeClips.push({
+                            kind: "audio",
+                            blob: synthBlob,
+                            durationSec: state.finalVideoDurationSec || 10,
+                            name: `Musik-${state.musicPreset}.wav`,
                             track: "MUS",
                           });
                         }
@@ -1368,6 +2107,7 @@ ATURAN KERAS: JANGAN mengubah, menambah, mengurangi, atau memparafrase satu kata
                       await onSendToMediaStudio({
                         title: state.title || "Narrated Video",
                         aspectRatio: state.orientation,
+                        transcriptionLanguage: normalizeLanguageOption(state.language),
                         clips: bridgeClips,
                       });
                     }
@@ -1391,39 +2131,70 @@ ATURAN KERAS: JANGAN mengubah, menambah, mengurangi, atau memparafrase satu kata
               </button>
             </div>
 
-            {state.scenes.map((scene, index) => (
-              <SceneCard
-                key={scene.id}
-                index={index}
-                total={state.scenes.length}
-                narration={scene.narration}
-                imagePrompt={scene.imagePrompt}
-                durationSec={
-                  scene.actualAudioSec
-                    ? scene.actualAudioSec + 0.3
-                    : scene.estimatedSec
-                }
-                imageAssetId={scene.imageAssetId}
-                audioAssetId={scene.audioAssetId}
-                narrationReadOnly={state.tab === "script"}
-                isRegeneratingImage={regeneratingSceneId === scene.id}
-                onChangeNarration={(val) =>
-                  updateScene(scene.id, { narration: val })
-                }
-                onChangePrompt={(val) =>
-                  updateScene(scene.id, { imagePrompt: val })
-                }
-                onMoveUp={() => moveScene(index, -1)}
-                onMoveDown={() => moveScene(index, 1)}
-                onAddBelow={() => addSceneBelow(index)}
-                onDelete={() => deleteScene(scene.id)}
-                onRegenerateImage={
-                  scene.imageAssetId
-                    ? () => handleRegenerateSingleImage(scene.id)
-                    : undefined
-                }
-              />
-            ))}
+            {state.scenes.map((scene, index) => {
+              const bundle = buildScenePromptBundle(scene, index);
+              const sceneIssue = liveCriticReport.issues.find((msg) =>
+                msg.startsWith(`Adegan ${index + 1}:`)
+              );
+              return (
+                <SceneCard
+                  key={scene.id}
+                  index={index}
+                  total={state.scenes.length}
+                  narration={scene.narration}
+                  imagePrompt={scene.imagePrompt}
+                  cameraAngle={scene.cameraAngle}
+                  cameraMotion={scene.cameraMotion}
+                  tempo={scene.tempo}
+                  transitionNote={scene.transitionNote}
+                  voiceDirection={
+                    scene.voiceDirection ??
+                    VoiceDirectorAgent.normalizeDirection(undefined, scene.tempo ?? "sedang", {
+                      sceneIndex: index,
+                    })
+                  }
+                  assembledPrompt={bundle.imagePrompt}
+                  customPrompt={scene.customImagePrompt}
+                  videoPrompt={bundle.videoPrompt}
+                  ttsStylePrompt={bundle.ttsStylePrompt}
+                  consistencyInjected={bundle.consistencyInjected}
+                  durationSec={
+                    scene.actualAudioSec
+                      ? scene.actualAudioSec + 0.3
+                      : scene.estimatedSec
+                  }
+                  imageAssetId={scene.imageAssetId}
+                  audioAssetId={scene.audioAssetId}
+                  narrationReadOnly={state.tab === "script"}
+                  criticError={sceneIssue}
+                  isRegeneratingImage={regeneratingSceneId === scene.id}
+                  isRenderingAudio={renderingAudioSceneId === scene.id || isProducing}
+                  onChangeNarration={(val) =>
+                    updateScene(scene.id, { narration: val })
+                  }
+                  onChangePrompt={(val) =>
+                    updateScene(scene.id, { imagePrompt: val })
+                  }
+                  onChangeCustomPrompt={(val) =>
+                    updateScene(scene.id, { customImagePrompt: val })
+                  }
+                  onChangeDirector={(patch) => updateScene(scene.id, patch)}
+                  onChangeVoiceDirection={(dir) =>
+                    updateScene(scene.id, { voiceDirection: dir })
+                  }
+                  onMoveUp={() => moveScene(index, -1)}
+                  onMoveDown={() => moveScene(index, 1)}
+                  onAddBelow={() => addSceneBelow(index)}
+                  onDelete={() => deleteScene(scene.id)}
+                  onRegenerateImage={
+                    scene.imageAssetId
+                      ? () => handleRegenerateSingleImage(scene.id)
+                      : undefined
+                  }
+                  onRenderAudioOnly={() => handleRenderSingleAudio(scene.id)}
+                />
+              );
+            })}
           </div>
         </div>
       )}

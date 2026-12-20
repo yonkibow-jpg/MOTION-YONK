@@ -1,4 +1,4 @@
-export type ComicFormat = "2:3" | "3:4" | "A5";
+export type ComicFormat = "2:3" | "3:4" | "9:16" | "1:1";
 export type ReadingDirection = "rtl" | "ltr";
 export type BubbleType = "speech" | "thought" | "narration" | "sfx";
 
@@ -19,6 +19,9 @@ export interface ComicPanel {
   id: string;
   imagePrompt: string;
   cameraAngle: string;
+  tempo?: "lambat" | "sedang" | "cepat";
+  poseAndExpression?: string;
+  customImagePrompt?: string;
   imageAssetId?: string;
   bubbles: ComicBubble[];
 }
@@ -199,7 +202,8 @@ export function getStandardPagePixelSize(format: ComicFormat): {
   height: number;
 } {
   if (format === "3:4") return { width: 1200, height: 1600 };
-  if (format === "A5") return { width: 1200, height: 1697 };
+  if (format === "9:16") return { width: 1080, height: 1920 };
+  if (format === "1:1") return { width: 1400, height: 1400 };
   return { width: 1200, height: 1800 };
 }
 

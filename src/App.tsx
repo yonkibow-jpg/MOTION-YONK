@@ -70,7 +70,7 @@ export default function App() {
     }
     const existing = await getProject(projectId).catch(() => null);
     if (existing) {
-      await saveProject(existing).catch(() => {});
+      await saveProject({ ...existing, updatedAt: Date.now() }).catch(() => {});
     }
     navigate(tool as AppRoute);
   };
@@ -125,18 +125,28 @@ export default function App() {
               />
             )}
             {route === "narrated-video" && (
-              <NarratedVideoPage onSendToMediaStudio={handleSendToMediaStudio} />
+              <NarratedVideoPage
+                onBackToHub={() => navigate("story-studio")}
+                onSendToMediaStudio={handleSendToMediaStudio}
+              />
             )}
             {route === "storyboard" && (
-              <StoryboardPage onSendToMediaStudio={handleSendToMediaStudio} />
+              <StoryboardPage
+                onBackToHub={() => navigate("story-studio")}
+                onSendToMediaStudio={handleSendToMediaStudio}
+              />
             )}
             {route === "comic" && (
-              <ComicPage onSendToMediaStudio={handleSendToMediaStudio} />
+              <ComicPage
+                onBackToHub={() => navigate("story-studio")}
+                onSendToMediaStudio={handleSendToMediaStudio}
+              />
             )}
             {route === "series" && (
               <SeriesPage
                 initialProjectId={pendingSeriesProjectId}
                 onConsumeInitialProject={() => setPendingSeriesProjectId(null)}
+                onBackToHub={() => navigate("story-studio")}
                 onSendToMediaStudio={handleSendToMediaStudio}
               />
             )}

@@ -11,22 +11,48 @@ import {
   EyeOff,
   Gauge,
   HardDrive,
-  KeyRound,
   Loader2,
   MinusCircle,
-  ShieldCheck,
   Sparkles,
   Trash2,
   Upload,
   XCircle,
 } from "lucide-react";
-import { GEMINI_MODELS, MODEL_CHOICES } from "../config/models";
 import {
+  DEEPINFRA_DEFAULT_ENDPOINT,
+  DEEPINFRA_DEFAULT_MEGAPIXELS,
+  DEEPINFRA_DEFAULT_MODE,
+  DEEPINFRA_DEFAULT_MODEL,
+  DEEPINFRA_DEFAULT_STT_MODEL,
+  DEEPINFRA_DEFAULT_TTS_MODEL,
+  DEEPINFRA_MEGAPIXELS_OPTIONS,
+  DEEPINFRA_MODES,
+  DEEPINFRA_TTS_MODEL_SUGGESTIONS,
+  DeepInfraMegapixels,
+  DeepInfraMode,
+  estimateDeepInfraUnitUsd,
+  formatDeepInfraUsd,
+} from "../config/deepinfra";
+import {
+  loadDeepInfraSettings,
+  saveDeepInfraSettings,
+} from "../lib/imageProvider";
+import {
+  AGENT_DEFINITIONS,
+  AgentId,
+  defaultModelForAgentProvider,
+  formatDeepInfraTextPriceNote,
+} from "../config/agentModels";
+import {
+  loadAllAgentModelConfigs,
+  saveAllAgentModelConfigs,
+} from "../lib/agentModels";
+import {
+  AI_VIDEO_DISABLED_MESSAGE,
   ConnectionTestResult,
   generateImage,
   generateJsonText,
   generateTts,
-  getAiStatus,
   getErrorDetail,
   testAiConnections,
   transcribeAudioForCaptions,
@@ -43,26 +69,36 @@ import {
 } from "../lib/store";
 import { DEFAULT_SESSION_COST_LIMIT, resetSessionUsage } from "../lib/usage";
 
+function createInitialAgentModels(): Record<AgentId, string> {
+  const out = {} as Record<AgentId, string>;
+  for (const agent of AGENT_DEFINITIONS) {
+    out[agent.id] = defaultModelForAgentProvider("deepinfra", agent.id);
+  }
+  return out;
+}
+
 export function SettingsPage() {
-  const [hasEnvKey, setHasEnvKey] = useState<boolean | null>(null);
-
-  const [backupKey, setBackupKey] = useState("");
-  const [showKey, setShowKey] = useState(false);
-
   const [sessionCostLimitInput, setSessionCostLimitInput] = useState(
     String(DEFAULT_SESSION_COST_LIMIT)
   );
   const [limitNotice, setLimitNotice] = useState(false);
 
-  const [textModel, setTextModel] = useState<string>(GEMINI_MODELS.text);
-  const [imageModel, setImageModel] = useState<string>(GEMINI_MODELS.image);
-  const [ttsModel, setTtsModel] = useState<string>(GEMINI_MODELS.tts);
-  const [videoModel, setVideoModel] = useState<string>(GEMINI_MODELS.video);
+  const [deepinfraKey, setDeepinfraKey] = useState("");
+  const [showDeepinfraKey, setShowDeepinfraKey] = useState(false);
+  const [deepinfraEndpoint, setDeepinfraEndpoint] = useState(DEEPINFRA_DEFAULT_ENDPOINT);
+  const [deepinfraModel, setDeepinfraModel] = useState(DEEPINFRA_DEFAULT_MODEL);
+  const [deepinfraTtsModel, setDeepinfraTtsModel] = useState(DEEPINFRA_DEFAULT_TTS_MODEL);
+  const [deepinfraSttModel, setDeepinfraSttModel] = useState(DEEPINFRA_DEFAULT_STT_MODEL);
+  const [deepinfraMode, setDeepinfraMode] = useState<DeepInfraMode>(DEEPINFRA_DEFAULT_MODE);
+  const [deepinfraMegapixels, setDeepinfraMegapixels] = useState<DeepInfraMegapixels>(
+    DEEPINFRA_DEFAULT_MEGAPIXELS
+  );
+  const [agentModels, setAgentModels] = useState<Record<AgentId, string>>(() =>
+    createInitialAgentModels()
+  );
 
-  const [savedNotice, setSavedNotice] = useState(false);
   const [modelNotice, setModelNotice] = useState(false);
 
-  const [includeVideoTest, setIncludeVideoTest] = useState(false);
   const [testing, setTesting] = useState(false);
   const [testError, setTestError] = useState("");
   const [testResult, setTestResult] = useState<ConnectionTestResult | null>(null);
@@ -74,7 +110,6 @@ export function SettingsPage() {
       status: MiniStepStatus;
       message: string;
       detail?: string;
-      fallbackNotice?: string;
       preview?: { title: string; items: string[] };
     };
     image: {
@@ -97,7 +132,6 @@ export function SettingsPage() {
       rawText?: string;
       modelUsed?: string;
       routeUsed?: string;
-      apiVersionUsed?: string;
       durationMs?: number;
     };
   } | null>(null);
@@ -138,19 +172,12 @@ export function SettingsPage() {
   useEffect(() => {
     let active = true;
     async function load() {
-      const [status, storedKey, storedLimit, mText, mImg, mTts, mVid] =
-        await Promise.all([
-          getAiStatus().catch(() => ({ hasEnvKey: false })),
-          getSetting("backupApiKey"),
-          getSetting("sessionCostLimit"),
-          getSetting("model_text"),
-          getSetting("model_image"),
-          getSetting("model_tts"),
-          getSetting("model_video"),
-        ]);
+      const [storedLimit, diSettings, storedAgents] = await Promise.all([
+        getSetting("sessionCostLimit"),
+        loadDeepInfraSettings(),
+        loadAllAgentModelConfigs(),
+      ]);
       if (!active) return;
-      setHasEnvKey(status.hasEnvKey);
-      setBackupKey(storedKey);
       if (storedLimit === "unlimited") {
         setSessionCostLimitInput("");
       } else if (storedLimit) {
@@ -158,10 +185,20 @@ export function SettingsPage() {
       } else {
         setSessionCostLimitInput(String(DEFAULT_SESSION_COST_LIMIT));
       }
-      if (mText) setTextModel(mText);
-      if (mImg) setImageModel(mImg);
-      if (mTts) setTtsModel(mTts);
-      if (mVid) setVideoModel(mVid);
+      setDeepinfraKey(diSettings.apiKey);
+      setDeepinfraEndpoint(diSettings.endpoint);
+      setDeepinfraModel(diSettings.model);
+      setDeepinfraTtsModel(diSettings.ttsModel);
+      setDeepinfraSttModel(diSettings.sttModel);
+      setDeepinfraMode(diSettings.mode);
+      setDeepinfraMegapixels(diSettings.megapixels);
+
+      const nextModels = createInitialAgentModels();
+      for (const agent of AGENT_DEFINITIONS) {
+        nextModels[agent.id] =
+          storedAgents[agent.id]?.model || defaultModelForAgentProvider("deepinfra", agent.id);
+      }
+      setAgentModels(nextModels);
     }
     load();
     refreshStorageEstimate();
@@ -180,20 +217,6 @@ export function SettingsPage() {
       }
     };
   }, [systemTestState?.image.imageUrl, systemTestState?.tts.audioUrl]);
-
-  const handleSaveKey = async (e: FormEvent) => {
-    e.preventDefault();
-    await saveSetting("backupApiKey", backupKey.trim());
-    setSavedNotice(true);
-    setTimeout(() => setSavedNotice(false), 2500);
-  };
-
-  const handleClearKey = async () => {
-    setBackupKey("");
-    await saveSetting("backupApiKey", "");
-    setSavedNotice(true);
-    setTimeout(() => setSavedNotice(false), 2500);
-  };
 
   const handleSaveCostLimit = async (e: FormEvent) => {
     e.preventDefault();
@@ -216,32 +239,73 @@ export function SettingsPage() {
 
   const handleSaveModels = async (e: FormEvent) => {
     e.preventDefault();
+    const cleanedEndpoint =
+      deepinfraEndpoint.trim().replace(/\/+$/, "") || DEEPINFRA_DEFAULT_ENDPOINT;
+    const cleanedModel =
+      deepinfraModel.trim().replace(/^\/+|\/+$/g, "") || DEEPINFRA_DEFAULT_MODEL;
+    const cleanedTtsModel =
+      deepinfraTtsModel.trim().replace(/^\/+|\/+$/g, "") || DEEPINFRA_DEFAULT_TTS_MODEL;
+    const cleanedSttModel =
+      deepinfraSttModel.trim().replace(/^\/+|\/+$/g, "") || DEEPINFRA_DEFAULT_STT_MODEL;
+
+    const normalizedAgents = createInitialAgentModels();
+    for (const agent of AGENT_DEFINITIONS) {
+      const candidate = (agentModels[agent.id] ?? "").trim();
+      normalizedAgents[agent.id] = candidate.includes("/")
+        ? candidate
+        : defaultModelForAgentProvider("deepinfra", agent.id);
+    }
+
+    setDeepinfraEndpoint(cleanedEndpoint);
+    setDeepinfraModel(cleanedModel);
+    setDeepinfraTtsModel(cleanedTtsModel);
+    setDeepinfraSttModel(cleanedSttModel);
+    setAgentModels(normalizedAgents);
+
     await Promise.all([
-      saveSetting("model_text", textModel),
-      saveSetting("model_image", imageModel),
-      saveSetting("model_tts", ttsModel),
-      saveSetting("model_video", videoModel),
+      saveDeepInfraSettings({
+        apiKey: deepinfraKey.trim(),
+        endpoint: cleanedEndpoint,
+        model: cleanedModel,
+        ttsModel: cleanedTtsModel,
+        sttModel: cleanedSttModel,
+        mode: deepinfraMode,
+        megapixels: deepinfraMegapixels,
+      }),
+      saveAllAgentModelConfigs(normalizedAgents),
     ]);
     setModelNotice(true);
     setTimeout(() => setModelNotice(false), 2500);
+  };
+
+  const handleClearDeepInfraKey = async () => {
+    setDeepinfraKey("");
+    await saveDeepInfraSettings({
+      apiKey: "",
+      endpoint: deepinfraEndpoint,
+      model: deepinfraModel,
+      ttsModel: deepinfraTtsModel,
+      sttModel: deepinfraSttModel,
+      mode: deepinfraMode,
+      megapixels: deepinfraMegapixels,
+    });
+    setModelNotice(true);
+    setTimeout(() => setModelNotice(false), 2500);
+  };
+
+  const handleResetAgentDefaults = () => {
+    setAgentModels(createInitialAgentModels());
   };
 
   const handleTestConnection = async () => {
     setTesting(true);
     setTestError("");
     try {
-      await Promise.all([
-        saveSetting("backupApiKey", backupKey.trim()),
-        saveSetting("model_text", textModel),
-        saveSetting("model_image", imageModel),
-        saveSetting("model_tts", ttsModel),
-        saveSetting("model_video", videoModel),
-      ]);
-      const res = await testAiConnections(includeVideoTest);
+      const res = await testAiConnections();
       setTestResult(res);
     } catch (err) {
       setTestError(
-        err instanceof Error ? err.message : "Gagal melakukan tes koneksi AI."
+        err instanceof Error ? err.message : "Gagal melakukan tes koneksi DeepInfra."
       );
     } finally {
       setTesting(false);
@@ -265,19 +329,11 @@ export function SettingsPage() {
     });
 
     try {
-      await Promise.all([
-        saveSetting("backupApiKey", backupKey.trim()),
-        saveSetting("model_text", textModel),
-        saveSetting("model_image", imageModel),
-        saveSetting("model_tts", ttsModel),
-        saveSetting("model_video", videoModel),
-      ]);
-
       // (a) 1 small JSON text call with responseSchema
       try {
-        let fallbackNotice = "";
         const parsed = await generateJsonText<{ title?: string; items?: unknown[] }>({
           prompt: "Buat judul pendek dan 2 item tentang kopi",
+          agentId: "penulis_cerita",
           responseSchema: {
             type: "OBJECT",
             properties: {
@@ -290,9 +346,6 @@ export function SettingsPage() {
             required: ["title", "items"],
           },
           requiredKeys: ["title", "items"],
-          onFallbackModelUsed: ({ modelUsed }) => {
-            fallbackNotice = `Memakai model cadangan: ${modelUsed}`;
-          },
         });
         const items = Array.isArray(parsed.items)
           ? parsed.items.map((x) => String(x)).filter(Boolean)
@@ -308,7 +361,6 @@ export function SettingsPage() {
                 text: {
                   status: "ok",
                   message: "Berhasil menerima objek JSON sesuai skema.",
-                  fallbackNotice,
                   preview: { title, items },
                 },
                 image: { status: "running", message: "Membuat gambar 1:1..." },
@@ -374,6 +426,7 @@ export function SettingsPage() {
         const { wavBlob, durationSec } = await generateTts({
           text: "Tes suara MotionKu",
           voiceName: "Kore",
+          stylePrompt: "Speak clearly and naturally in Bahasa Indonesia.",
         });
         ttsWavBlob = wavBlob;
         ttsDurationSec = durationSec;
@@ -435,7 +488,6 @@ export function SettingsPage() {
                     rawText: tr.rawText,
                     modelUsed: tr.modelUsed,
                     routeUsed: tr.routeUsed,
-                    apiVersionUsed: tr.apiVersionUsed,
                     durationMs,
                   },
                 }
@@ -538,12 +590,15 @@ export function SettingsPage() {
     try {
       await clearAllLocalData();
       resetSessionUsage();
-      setBackupKey("");
       setSessionCostLimitInput(String(DEFAULT_SESSION_COST_LIMIT));
-      setTextModel(GEMINI_MODELS.text);
-      setImageModel(GEMINI_MODELS.image);
-      setTtsModel(GEMINI_MODELS.tts);
-      setVideoModel(GEMINI_MODELS.video);
+      setDeepinfraKey("");
+      setDeepinfraEndpoint(DEEPINFRA_DEFAULT_ENDPOINT);
+      setDeepinfraModel(DEEPINFRA_DEFAULT_MODEL);
+      setDeepinfraTtsModel(DEEPINFRA_DEFAULT_TTS_MODEL);
+      setDeepinfraSttModel(DEEPINFRA_DEFAULT_STT_MODEL);
+      setDeepinfraMode(DEEPINFRA_DEFAULT_MODE);
+      setDeepinfraMegapixels(DEEPINFRA_DEFAULT_MEGAPIXELS);
+      setAgentModels(createInitialAgentModels());
       setTestResult(null);
       setSystemTestState(null);
       setRestoreResult(null);
@@ -564,337 +619,318 @@ export function SettingsPage() {
           Pengaturan
         </h1>
         <p className="mt-1 text-sm text-zinc-400">
-          Kelola kunci API, batas biaya sesi, pilihan model Gemini, uji sistem, cadangan ZIP, dan data penyimpanan lokal.
+          Kelola API Key DeepInfra, model teks, gambar, suara, dan transkripsi, batas biaya sesi, uji sistem, cadangan ZIP, serta data penyimpanan lokal.
         </p>
       </div>
 
-      {/* Environment key */}
-      <section className="rounded-xl bg-[#11141B] border border-white/8 p-5 space-y-3">
-        <div className="flex items-start gap-3">
-          <div className="p-2 rounded-lg bg-white/6 text-zinc-200 shrink-0">
-            <ShieldCheck className="w-5 h-5" />
-          </div>
-          <div className="space-y-1">
-            <h2 className="text-sm font-semibold text-zinc-100">
-              Kunci API Environment AI Studio
-            </h2>
-            <p className="text-xs text-zinc-400 leading-relaxed">
-              MotionKu memprioritaskan kunci{" "}
-              <span className="font-mono text-zinc-300">GEMINI_API_KEY</span> dari
-              environment server AI Studio.
-            </p>
-            <p className="text-xs pt-1">
-              Status:{" "}
-              {hasEnvKey === null ? (
-                <span className="text-zinc-400">Memeriksa...</span>
-              ) : hasEnvKey ? (
-                <span className="text-emerald-400 font-medium">
-                  Aktif dari environment AI Studio
-                </span>
-              ) : (
-                <span className="text-amber-400 font-medium">
-                  Belum terdeteksi di environment server — atur di Secrets AI Studio atau isi key cadangan di bawah
-                </span>
-              )}
-            </p>
-          </div>
-        </div>
-      </section>
-
-
-
-      {/* Backup API Key */}
-      <form
-        onSubmit={handleSaveKey}
-        className="rounded-xl bg-[#11141B] border border-white/8 p-5 space-y-4"
-      >
-        <div className="flex items-start gap-3">
-          <div className="p-2 rounded-lg bg-white/6 text-zinc-200 shrink-0">
-            <KeyRound className="w-5 h-5" />
-          </div>
-          <div>
-            <h2 className="text-sm font-semibold text-zinc-100">
-              Gemini API Key Cadangan (Lokal)
-            </h2>
-            <p className="text-xs text-zinc-400 mt-0.5 leading-relaxed">
-              Disimpan hanya di IndexedDB browser Anda dan otomatis digunakan bila key environment belum ada atau kuota sedang habis.
-            </p>
-          </div>
-        </div>
-
-        <div className="relative">
-          <input
-            type={showKey ? "text" : "password"}
-            value={backupKey}
-            onChange={(e) => setBackupKey(e.target.value)}
-            placeholder="Tempel Gemini API key cadangan Anda di sini..."
-            autoComplete="off"
-            className="w-full rounded-lg bg-[#090B0F] border border-white/10 pl-3.5 pr-10 py-2.5 text-sm font-mono text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-blue-500"
-          />
-          <button
-            type="button"
-            onClick={() => setShowKey((v) => !v)}
-            className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-zinc-400 hover:text-zinc-200"
-            aria-label={showKey ? "Sembunyikan key" : "Tampilkan key"}
-          >
-            {showKey ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-          </button>
-        </div>
-
-        <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
-          <div className="text-xs text-emerald-400 flex items-center gap-1.5">
-            {savedNotice && (
-              <>
-                <Check className="w-4 h-4" />
-                <span>API key cadangan disimpan ke IndexedDB.</span>
-              </>
-            )}
-          </div>
-
-          <div className="flex items-center gap-2">
-            {backupKey && (
-              <button
-                type="button"
-                onClick={handleClearKey}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-medium text-rose-300 bg-rose-500/10 hover:bg-rose-500/20 whitespace-nowrap shrink-0"
-              >
-                <Trash2 className="w-3.5 h-3.5" />
-                <span>Hapus key</span>
-              </button>
-            )}
-            <button
-              type="submit"
-              className="px-4 py-2 rounded-lg text-sm font-semibold bg-blue-600 text-white hover:bg-blue-500 whitespace-nowrap shrink-0"
-            >
-              Simpan key cadangan
-            </button>
-          </div>
-        </div>
-      </form>
-
-      {/* Batas skor biaya sesi */}
-      <form
-        onSubmit={handleSaveCostLimit}
-        className="rounded-xl bg-[#11141B] border border-white/8 p-5 space-y-4"
-      >
-        <div className="flex items-start gap-3">
-          <div className="p-2 rounded-lg bg-white/6 text-zinc-200 shrink-0">
-            <Gauge className="w-5 h-5" />
-          </div>
-          <div>
-            <h2 className="text-sm font-semibold text-zinc-100">
-              Batas skor biaya per sesi
-            </h2>
-            <p className="text-xs text-zinc-400 mt-0.5 leading-relaxed">
-              Bobot: teks = 0,2 · transkripsi = 0,5 · gambar = 1 · suara = 1 · video AI = 15. Bila pemakaian sesi + estimasi melampaui batas, konfirmasi merah wajib diklik sebelum lanjut. Kosongkan kolom untuk menonaktifkan batas.
-            </p>
-          </div>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-3">
-          <input
-            type="number"
-            min={1}
-            step={1}
-            value={sessionCostLimitInput}
-            onChange={(e) => setSessionCostLimitInput(e.target.value)}
-            placeholder="Kosongkan untuk tanpa batas (default: 150)"
-            className="flex-1 min-w-[220px] rounded-lg bg-[#090B0F] border border-white/10 px-3.5 py-2 text-sm font-mono text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-blue-500"
-          />
-          <button
-            type="button"
-            onClick={() => setSessionCostLimitInput(String(DEFAULT_SESSION_COST_LIMIT))}
-            className="px-3 py-2 rounded-lg text-xs font-medium bg-white/6 text-zinc-300 hover:bg-white/12 whitespace-nowrap shrink-0"
-          >
-            Reset default (150)
-          </button>
-          <button
-            type="submit"
-            className="px-4 py-2 rounded-lg text-sm font-semibold bg-blue-600 text-white hover:bg-blue-500 whitespace-nowrap shrink-0"
-          >
-            Simpan batas
-          </button>
-        </div>
-
-        {limitNotice && (
-          <div className="text-xs text-emerald-400 flex items-center gap-1.5">
-            <Check className="w-4 h-4" />
-            <span>
-              {sessionCostLimitInput.trim()
-                ? `Batas skor biaya sesi diatur ke ${sessionCostLimitInput.trim()}.`
-                : "Batas skor biaya sesi dinonaktifkan (tanpa batas)."}
-            </span>
-          </div>
-        )}
-      </form>
-
-      {/* Model Selector + Connection Test */}
+      {/* Model DeepInfra */}
       <form
         onSubmit={handleSaveModels}
-        className="rounded-xl bg-[#11141B] border border-white/8 p-5 space-y-4"
+        className="rounded-xl bg-[#11141B] border border-white/8 p-5 space-y-5"
       >
-        <div className="flex items-start gap-3">
-          <div className="p-2 rounded-lg bg-white/6 text-zinc-200 shrink-0">
-            <Cpu className="w-5 h-5" />
-          </div>
-          <div>
-            <h2 className="text-sm font-semibold text-zinc-100">
-              Pilihan Model Gemini & Tes Koneksi
-            </h2>
-            <p className="text-xs text-zinc-400 mt-0.5 leading-relaxed">
-              Pilih model default dari konfigurasi untuk masing-masing tahap produksi, lalu uji koneksinya pada akun Anda.
-            </p>
-          </div>
-        </div>
-
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
-          <div>
-            <label className="block font-medium text-zinc-300 mb-1.5">
-              Model Teks (Perencanaan)
-            </label>
-            <select
-              value={textModel}
-              onChange={(e) => setTextModel(e.target.value)}
-              className="w-full rounded-lg bg-[#090B0F] border border-white/10 px-3 py-2 text-zinc-100 focus:outline-none focus:border-blue-500"
-            >
-              {MODEL_CHOICES.text.map((m) => (
-                <option key={m.id} value={m.id}>
-                  {m.label}
-                </option>
-              ))}
-            </select>
-            <p className="text-[11px] text-zinc-500 mt-1">
-              {MODEL_CHOICES.text.find((m) => m.id === textModel)?.note}
-            </p>
-          </div>
-
-          <div>
-            <label className="block font-medium text-zinc-300 mb-1.5">
-              Model Gambar
-            </label>
-            <select
-              value={imageModel}
-              onChange={(e) => setImageModel(e.target.value)}
-              className="w-full rounded-lg bg-[#090B0F] border border-white/10 px-3 py-2 text-zinc-100 focus:outline-none focus:border-blue-500"
-            >
-              {MODEL_CHOICES.image.map((m) => (
-                <option key={m.id} value={m.id}>
-                  {m.label}
-                </option>
-              ))}
-            </select>
-            <p className="text-[11px] text-zinc-500 mt-1">
-              {MODEL_CHOICES.image.find((m) => m.id === imageModel)?.note}
-            </p>
-          </div>
-
-          <div>
-            <label className="block font-medium text-zinc-300 mb-1.5">
-              Model Suara (TTS)
-            </label>
-            <select
-              value={ttsModel}
-              onChange={(e) => setTtsModel(e.target.value)}
-              className="w-full rounded-lg bg-[#090B0F] border border-white/10 px-3 py-2 text-zinc-100 focus:outline-none focus:border-blue-500"
-            >
-              {MODEL_CHOICES.tts.map((m) => (
-                <option key={m.id} value={m.id}>
-                  {m.label}
-                </option>
-              ))}
-            </select>
-            <p className="text-[11px] text-zinc-500 mt-1">
-              {MODEL_CHOICES.tts.find((m) => m.id === ttsModel)?.note}
-            </p>
-          </div>
-
-          <div>
-            <label className="block font-medium text-zinc-300 mb-1.5">
-              Model Video AI
-            </label>
-            <select
-              value={videoModel}
-              onChange={(e) => setVideoModel(e.target.value)}
-              className="w-full rounded-lg bg-[#090B0F] border border-white/10 px-3 py-2 text-zinc-100 focus:outline-none focus:border-blue-500"
-            >
-              {MODEL_CHOICES.video.map((m) => (
-                <option key={m.id} value={m.id}>
-                  {m.label}
-                </option>
-              ))}
-            </select>
-            <p className="text-[11px] text-zinc-500 mt-1">
-              {MODEL_CHOICES.video.find((m) => m.id === videoModel)?.note}
-            </p>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-3">
+            <div className="p-2 rounded-lg bg-white/6 text-zinc-200 shrink-0">
+              <Cpu className="w-5 h-5" />
+            </div>
+            <div>
+              <h2 className="text-sm font-semibold text-zinc-100">
+                Model (DeepInfra)
+              </h2>
+              <p className="text-xs text-zinc-400 mt-0.5">
+                Semua fitur teks, gambar, suara (TTS), dan transkripsi (STT) dijalankan lewat DeepInfra. {AI_VIDEO_DISABLED_MESSAGE}
+              </p>
+            </div>
           </div>
         </div>
 
-        <div className="pt-2 border-t border-white/6 space-y-3">
-          <label className="inline-flex items-center gap-2 text-xs text-zinc-300 cursor-pointer">
-            <input
-              type="checkbox"
-              checked={includeVideoTest}
-              onChange={(e) => setIncludeVideoTest(e.target.checked)}
-              className="rounded border-white/20 bg-[#090B0F] text-blue-600 focus:ring-blue-500"
-            />
-            <span>
-              Sertakan tes Video AI (secara default dilewati untuk menghemat kuota Video AI)
+        {/* API Key DeepInfra */}
+        <div className="space-y-3 text-xs">
+          <div>
+            <label
+              htmlFor="deepinfra-api-key"
+              className="block font-medium text-zinc-300 mb-1"
+            >
+              API Key DeepInfra
+            </label>
+            <div className="flex items-center gap-2">
+              <div className="relative flex-1">
+                <input
+                  id="deepinfra-api-key"
+                  type={showDeepinfraKey ? "text" : "password"}
+                  value={deepinfraKey}
+                  onChange={(e) => setDeepinfraKey(e.target.value)}
+                  placeholder="Isi API Key DeepInfra Anda sendiri"
+                  autoComplete="off"
+                  className="w-full rounded-lg bg-[#090B0F] border border-white/10 pl-3 pr-9 py-2 text-xs font-mono text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-blue-500"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowDeepinfraKey((v) => !v)}
+                  className="absolute right-2 top-1/2 -translate-y-1/2 p-1 text-zinc-400 hover:text-zinc-200"
+                  aria-label={showDeepinfraKey ? "Sembunyikan key DeepInfra" : "Tampilkan key DeepInfra"}
+                >
+                  {showDeepinfraKey ? (
+                    <EyeOff className="w-4 h-4" />
+                  ) : (
+                    <Eye className="w-4 h-4" />
+                  )}
+                </button>
+              </div>
+              {deepinfraKey && (
+                <button
+                  type="button"
+                  onClick={handleClearDeepInfraKey}
+                  className="inline-flex items-center gap-1 px-3 py-2 rounded-lg text-xs font-medium text-rose-300 bg-rose-500/10 hover:bg-rose-500/20 whitespace-nowrap shrink-0"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>Hapus key</span>
+                </button>
+              )}
+            </div>
+            <p className="text-[11px] text-zinc-500 mt-1">
+              Disimpan lokal di IndexedDB browser Anda dan dikirim melalui header permintaan ke proxy server.
+            </p>
+          </div>
+
+          {/* Endpoint + Gambar */}
+          <div className="pt-3 border-t border-white/8 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="font-semibold text-zinc-200">Gambar & Endpoint</span>
+              <span className="text-[11px] text-zinc-400 font-mono">
+                ~{formatDeepInfraUsd(estimateDeepInfraUnitUsd(deepinfraMode, deepinfraMegapixels))} / gambar ({deepinfraMode}, {deepinfraMegapixels} MP)
+              </span>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label
+                  htmlFor="deepinfra-endpoint"
+                  className="block font-medium text-zinc-300 mb-1"
+                >
+                  Endpoint DeepInfra
+                </label>
+                <input
+                  id="deepinfra-endpoint"
+                  type="url"
+                  value={deepinfraEndpoint}
+                  onChange={(e) => setDeepinfraEndpoint(e.target.value)}
+                  placeholder={DEEPINFRA_DEFAULT_ENDPOINT}
+                  className="w-full rounded-lg bg-[#090B0F] border border-white/10 px-3 py-1.5 text-xs font-mono text-zinc-100 focus:outline-none focus:border-blue-500"
+                />
+              </div>
+
+              <div>
+                <label
+                  htmlFor="deepinfra-model"
+                  className="block font-medium text-zinc-300 mb-1"
+                >
+                  Model gambar
+                </label>
+                <input
+                  id="deepinfra-model"
+                  type="text"
+                  value={deepinfraModel}
+                  onChange={(e) => setDeepinfraModel(e.target.value)}
+                  placeholder={DEEPINFRA_DEFAULT_MODEL}
+                  className="w-full rounded-lg bg-[#090B0F] border border-white/10 px-3 py-1.5 text-xs font-mono text-zinc-100 focus:outline-none focus:border-blue-500"
+                />
+              </div>
+
+              <div>
+                <label
+                  htmlFor="deepinfra-mode"
+                  className="block font-medium text-zinc-300 mb-1"
+                >
+                  Mode gambar
+                </label>
+                <select
+                  id="deepinfra-mode"
+                  value={deepinfraMode}
+                  onChange={(e) => setDeepinfraMode(e.target.value as DeepInfraMode)}
+                  className="w-full rounded-lg bg-[#090B0F] border border-white/10 px-3 py-1.5 text-xs text-zinc-100 focus:outline-none focus:border-blue-500"
+                >
+                  {DEEPINFRA_MODES.map((m) => (
+                    <option key={m.id} value={m.id}>
+                      {m.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label
+                  htmlFor="deepinfra-megapixels"
+                  className="block font-medium text-zinc-300 mb-1"
+                >
+                  Ukuran (megapixels)
+                </label>
+                <select
+                  id="deepinfra-megapixels"
+                  value={deepinfraMegapixels}
+                  onChange={(e) =>
+                    setDeepinfraMegapixels(e.target.value as DeepInfraMegapixels)
+                  }
+                  className="w-full rounded-lg bg-[#090B0F] border border-white/10 px-3 py-1.5 text-xs font-mono text-zinc-100 focus:outline-none focus:border-blue-500"
+                >
+                  {DEEPINFRA_MEGAPIXELS_OPTIONS.map((mp) => (
+                    <option key={mp} value={mp}>
+                      {mp}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+          </div>
+
+          {/* Suara (TTS) & Transkripsi (STT) */}
+          <div className="pt-3 border-t border-white/8 space-y-3">
+            <span className="block font-semibold text-zinc-200">
+              Suara (TTS) & Transkripsi (STT)
             </span>
-          </label>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label
+                  htmlFor="deepinfra-tts-model"
+                  className="block font-medium text-zinc-300 mb-1"
+                >
+                  Model suara (TTS)
+                </label>
+                <input
+                  id="deepinfra-tts-model"
+                  type="text"
+                  list="deepinfra-tts-suggestions"
+                  value={deepinfraTtsModel}
+                  onChange={(e) => setDeepinfraTtsModel(e.target.value)}
+                  placeholder={DEEPINFRA_DEFAULT_TTS_MODEL}
+                  className="w-full rounded-lg bg-[#090B0F] border border-white/10 px-3 py-1.5 text-xs font-mono text-zinc-100 focus:outline-none focus:border-blue-500"
+                />
+                <datalist id="deepinfra-tts-suggestions">
+                  {DEEPINFRA_TTS_MODEL_SUGGESTIONS.map((m) => (
+                    <option key={m} value={m} />
+                  ))}
+                </datalist>
+              </div>
 
-          <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <label
+                  htmlFor="deepinfra-stt-model"
+                  className="block font-medium text-zinc-300 mb-1"
+                >
+                  Model transkripsi (STT)
+                </label>
+                <input
+                  id="deepinfra-stt-model"
+                  type="text"
+                  value={deepinfraSttModel}
+                  onChange={(e) => setDeepinfraSttModel(e.target.value)}
+                  placeholder={DEEPINFRA_DEFAULT_STT_MODEL}
+                  className="w-full rounded-lg bg-[#090B0F] border border-white/10 px-3 py-1.5 text-xs font-mono text-zinc-100 focus:outline-none focus:border-blue-500"
+                />
+              </div>
+            </div>
+          </div>
+
+          {/* Model teks per agen */}
+          <div className="pt-3 border-t border-white/8 space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="font-semibold text-zinc-200">
+                Model teks per agen (7 agen)
+              </span>
+              <button
+                type="button"
+                onClick={handleResetAgentDefaults}
+                className="text-[11px] font-medium text-zinc-400 hover:text-zinc-200 underline underline-offset-2"
+              >
+                Reset ke default agen
+              </button>
+            </div>
+
+            <div className="space-y-2">
+              {AGENT_DEFINITIONS.map((agent) => {
+                const value = agentModels[agent.id] ?? "";
+                return (
+                  <div
+                    key={agent.id}
+                    className="grid grid-cols-1 sm:grid-cols-[170px_1fr] items-start sm:items-center gap-1.5 sm:gap-3 rounded-lg bg-[#090B0F] border border-white/8 px-3 py-2"
+                  >
+                    <label
+                      htmlFor={`agent-model-${agent.id}`}
+                      className="text-xs font-medium text-zinc-200"
+                    >
+                      {agent.name}
+                    </label>
+                    <div className="space-y-1">
+                      <input
+                        id={`agent-model-${agent.id}`}
+                        type="text"
+                        value={value}
+                        onChange={(e) =>
+                          setAgentModels((prev) => ({
+                            ...prev,
+                            [agent.id]: e.target.value,
+                          }))
+                        }
+                        placeholder={defaultModelForAgentProvider("deepinfra", agent.id)}
+                        className="w-full rounded-md bg-[#11141B] border border-white/10 px-2.5 py-1.5 text-xs font-mono text-zinc-100 focus:outline-none focus:border-blue-500"
+                      />
+                      <p className="text-[11px] text-zinc-500 font-mono">
+                        {formatDeepInfraTextPriceNote(value)}
+                      </p>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
             <div className="text-xs text-emerald-400 flex items-center gap-1.5">
               {modelNotice && (
                 <>
                   <Check className="w-4 h-4" />
-                  <span>Pilihan model disimpan.</span>
+                  <span>Pengaturan DeepInfra disimpan.</span>
                 </>
               )}
             </div>
-
-            <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                disabled={testing || systemTesting}
-                onClick={handleTestConnection}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-medium bg-white/8 text-zinc-100 hover:bg-white/14 disabled:opacity-50 whitespace-nowrap shrink-0"
-              >
-                {testing ? (
-                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                ) : (
-                  <Activity className="w-3.5 h-3.5 text-blue-400" />
-                )}
-                <span>
-                  {testing
-                    ? includeVideoTest
-                      ? "Menguji 5 model..."
-                      : "Menguji 4 model..."
-                    : "Tes koneksi"}
-                </span>
-              </button>
-
-              <button
-                type="button"
-                disabled={testing || systemTesting}
-                onClick={handleRunSystemMiniTest}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-medium bg-white/8 text-zinc-100 hover:bg-white/14 disabled:opacity-50 whitespace-nowrap shrink-0"
-              >
-                {systemTesting ? (
-                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                ) : (
-                  <Sparkles className="w-3.5 h-3.5 text-emerald-400" />
-                )}
-                <span>{systemTesting ? "Menguji sistem..." : "Uji sistem (kecil)"}</span>
-              </button>
-
-              <button
-                type="submit"
-                className="px-4 py-2 rounded-lg text-xs font-semibold bg-blue-600 text-white hover:bg-blue-500 whitespace-nowrap shrink-0"
-              >
-                Simpan model
-              </button>
-            </div>
+            <button
+              type="submit"
+              className="px-4 py-2 rounded-lg text-xs font-semibold bg-blue-600 text-white hover:bg-blue-500 whitespace-nowrap shrink-0"
+            >
+              Simpan pengaturan DeepInfra
+            </button>
           </div>
+        </div>
+
+        {/* Tes koneksi & Uji sistem */}
+        <div className="pt-4 border-t border-white/8 flex flex-wrap items-center justify-end gap-2">
+          <button
+            type="button"
+            disabled={testing || systemTesting}
+            onClick={handleTestConnection}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-medium bg-white/8 text-zinc-100 hover:bg-white/14 disabled:opacity-50 whitespace-nowrap shrink-0"
+          >
+            {testing ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            ) : (
+              <Activity className="w-3.5 h-3.5 text-blue-400" />
+            )}
+            <span>{testing ? "Menguji DeepInfra..." : "Tes koneksi"}</span>
+          </button>
+
+          <button
+            type="button"
+            disabled={testing || systemTesting}
+            onClick={handleRunSystemMiniTest}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-medium bg-white/8 text-zinc-100 hover:bg-white/14 disabled:opacity-50 whitespace-nowrap shrink-0"
+          >
+            {systemTesting ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            ) : (
+              <Sparkles className="w-3.5 h-3.5 text-emerald-400" />
+            )}
+            <span>{systemTesting ? "Menguji sistem..." : "Uji sistem (kecil)"}</span>
+          </button>
         </div>
 
         {testError && (
@@ -906,7 +942,7 @@ export function SettingsPage() {
         {testResult && (
           <div className="rounded-xl bg-[#090B0F] border border-white/8 p-4 space-y-2.5">
             <div className="text-xs font-semibold text-zinc-200">
-              Hasil Tes Koneksi Model
+              Hasil Tes Koneksi DeepInfra
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
               {(
@@ -914,7 +950,7 @@ export function SettingsPage() {
                   { key: "text", label: "Teks" },
                   { key: "image", label: "Gambar" },
                   { key: "tts", label: "Suara (TTS)" },
-                  { key: "transcribe", label: "Transkripsi" },
+                  { key: "transcribe", label: "Transkripsi (STT)" },
                   { key: "video", label: "Video AI" },
                 ] as const
               ).map(({ key, label }) => {
@@ -944,11 +980,6 @@ export function SettingsPage() {
                     </div>
                     <div className="font-mono text-[11px] text-zinc-400 flex flex-wrap items-center gap-x-2 gap-y-0.5">
                       <span>{entry.model}</span>
-                      {entry.apiVersionUsed && (
-                        <span className="text-zinc-300">
-                          versi API: {entry.apiVersionUsed}
-                        </span>
-                      )}
                       {entry.routeUsed && (
                         <span className="text-amber-300">
                           rute: {entry.routeUsed}
@@ -976,7 +1007,7 @@ export function SettingsPage() {
         {systemTestState && (
           <div className="rounded-xl bg-[#090B0F] border border-white/8 p-4 space-y-3">
             <div className="text-xs font-semibold text-zinc-200">
-              Hasil Uji Sistem Kecil (End-to-End)
+              Hasil Uji Sistem Kecil (End-to-End DeepInfra)
             </div>
 
             <div className="space-y-2.5 text-xs">
@@ -1007,11 +1038,6 @@ export function SettingsPage() {
                 >
                   {systemTestState.text.message}
                 </p>
-                {systemTestState.text.fallbackNotice && (
-                  <p className="text-amber-300">
-                    {systemTestState.text.fallbackNotice}
-                  </p>
-                )}
                 {systemTestState.text.preview && (
                   <div className="rounded bg-[#090B0F] border border-white/8 p-2.5 space-y-1 text-zinc-200">
                     <div className="font-semibold">
@@ -1080,7 +1106,7 @@ export function SettingsPage() {
               <div className="rounded-lg border border-white/8 bg-[#11141B] p-3 space-y-1.5">
                 <div className="flex items-center justify-between gap-2">
                   <span className="font-semibold text-zinc-100">
-                    3. Suara TTS ("Tes suara MotionKu")
+                    3. Suara TTS (&ldquo;Tes suara MotionKu&rdquo;)
                   </span>
                   {systemTestState.tts.status === "running" ? (
                     <Loader2 className="w-4 h-4 animate-spin text-blue-400 shrink-0" />
@@ -1160,7 +1186,6 @@ export function SettingsPage() {
                 </div>
                 {(systemTestState.transcribe.modelUsed ||
                   systemTestState.transcribe.routeUsed ||
-                  systemTestState.transcribe.apiVersionUsed ||
                   typeof systemTestState.transcribe.durationMs === "number") && (
                   <div className="font-mono text-[11px] text-zinc-400 flex flex-wrap items-center gap-x-2.5 gap-y-0.5">
                     {systemTestState.transcribe.modelUsed && (
@@ -1169,11 +1194,6 @@ export function SettingsPage() {
                     {systemTestState.transcribe.routeUsed && (
                       <span className="text-amber-300">
                         jalur: {systemTestState.transcribe.routeUsed}
-                      </span>
-                    )}
-                    {systemTestState.transcribe.apiVersionUsed && (
-                      <span className="text-zinc-300">
-                        apiVersion: {systemTestState.transcribe.apiVersionUsed}
                       </span>
                     )}
                     {typeof systemTestState.transcribe.durationMs === "number" && (
@@ -1209,6 +1229,62 @@ export function SettingsPage() {
                 )}
               </div>
             </div>
+          </div>
+        )}
+      </form>
+
+      {/* Batas skor biaya sesi */}
+      <form
+        onSubmit={handleSaveCostLimit}
+        className="rounded-xl bg-[#11141B] border border-white/8 p-5 space-y-4"
+      >
+        <div className="flex items-start gap-3">
+          <div className="p-2 rounded-lg bg-white/6 text-zinc-200 shrink-0">
+            <Gauge className="w-5 h-5" />
+          </div>
+          <div>
+            <h2 className="text-sm font-semibold text-zinc-100">
+              Batas skor biaya per sesi
+            </h2>
+            <p className="text-xs text-zinc-400 mt-0.5 leading-relaxed">
+              Bobot: teks = 0,2 · transkripsi = 0,5 · gambar = 1 · suara = 1 · video AI = 15. Bila pemakaian sesi + estimasi melampaui batas, konfirmasi merah wajib diklik sebelum lanjut. Kosongkan kolom untuk menonaktifkan batas.
+            </p>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-3">
+          <input
+            type="number"
+            min={1}
+            step={1}
+            value={sessionCostLimitInput}
+            onChange={(e) => setSessionCostLimitInput(e.target.value)}
+            placeholder="Kosongkan untuk tanpa batas (default: 150)"
+            className="flex-1 min-w-[220px] rounded-lg bg-[#090B0F] border border-white/10 px-3.5 py-2 text-sm font-mono text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-blue-500"
+          />
+          <button
+            type="button"
+            onClick={() => setSessionCostLimitInput(String(DEFAULT_SESSION_COST_LIMIT))}
+            className="px-3 py-2 rounded-lg text-xs font-medium bg-white/6 text-zinc-300 hover:bg-white/12 whitespace-nowrap shrink-0"
+          >
+            Reset default (150)
+          </button>
+          <button
+            type="submit"
+            className="px-4 py-2 rounded-lg text-sm font-semibold bg-blue-600 text-white hover:bg-blue-500 whitespace-nowrap shrink-0"
+          >
+            Simpan batas
+          </button>
+        </div>
+
+        {limitNotice && (
+          <div className="text-xs text-emerald-400 flex items-center gap-1.5">
+            <Check className="w-4 h-4" />
+            <span>
+              {sessionCostLimitInput.trim()
+                ? `Batas skor biaya sesi diatur ke ${sessionCostLimitInput.trim()}.`
+                : "Batas skor biaya sesi dinonaktifkan (tanpa batas)."}
+            </span>
           </div>
         )}
       </form>
@@ -1346,7 +1422,7 @@ export function SettingsPage() {
             <span>Hapus Semua Data Lokal</span>
           </h2>
           <p className="text-xs text-zinc-400 leading-relaxed">
-            Menghapus seluruh proyek, gambar, audio, video, Pustaka, dan key cadangan yang tersimpan di IndexedDB browser ini.
+            Menghapus seluruh proyek, gambar, audio, video, Pustaka, dan pengaturan serta API Key DeepInfra yang tersimpan di IndexedDB browser ini.
           </p>
           {clearedNotice && (
             <p className="text-xs text-emerald-400 pt-1">

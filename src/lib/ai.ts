@@ -1,5 +1,12 @@
-import { base64ToBlob, blobToBase64, getSetting } from "./store";
-import { decodeBase64ToBytes, pcmToWav } from "./audio";
+import { base64ToBlob, blobToBase64 } from "./store";
+import { measureAudioDuration } from "./audio";
+import {
+  DEEPINFRA_MISSING_KEY_MESSAGE,
+  ImageProviderId,
+} from "../config/deepinfra";
+import { loadDeepInfraSettings } from "./imageProvider";
+import { loadAgentModelConfig } from "./agentModels";
+import { AgentId } from "../config/agentModels";
 import { incrementSessionUsage } from "./usage";
 
 export class AiApiError extends Error {
@@ -8,6 +15,8 @@ export class AiApiError extends Error {
   unavailable?: boolean;
   detail?: string;
   finishReason?: string;
+  provider?: ImageProviderId;
+  agentId?: AgentId;
 
   constructor(
     message: string,
@@ -15,7 +24,9 @@ export class AiApiError extends Error {
     code = "AI_ERROR",
     unavailable = false,
     detail?: string,
-    finishReason?: string
+    finishReason?: string,
+    provider?: ImageProviderId,
+    agentId?: AgentId
   ) {
     super(message);
     this.name = "AiApiError";
@@ -24,7 +35,23 @@ export class AiApiError extends Error {
     this.unavailable = unavailable;
     this.detail = detail;
     this.finishReason = finishReason;
+    this.provider = provider;
+    this.agentId = agentId;
   }
+}
+
+export function isDeepInfraError(err: unknown): boolean {
+  if (err instanceof AiApiError) {
+    return err.provider === "deepinfra" || err.code.startsWith("DEEPINFRA_");
+  }
+  return false;
+}
+
+export function getErrorAgentId(err: unknown): AgentId | undefined {
+  if (err instanceof AiApiError) {
+    return err.agentId;
+  }
+  return undefined;
 }
 
 export function getErrorDetail(err: unknown): string {
@@ -33,23 +60,11 @@ export function getErrorDetail(err: unknown): string {
   return "";
 }
 
-async function buildHeaders(): Promise<Record<string, string>> {
-  const headers: Record<string, string> = {
+function buildHeaders(extraHeaders?: Record<string, string>): Record<string, string> {
+  return {
     "Content-Type": "application/json",
+    ...(extraHeaders ?? {}),
   };
-  const [backupKey, mText, mImage, mTts, mVideo] = await Promise.all([
-    getSetting("backupApiKey").catch(() => ""),
-    getSetting("model_text").catch(() => ""),
-    getSetting("model_image").catch(() => ""),
-    getSetting("model_tts").catch(() => ""),
-    getSetting("model_video").catch(() => ""),
-  ]);
-  if (backupKey.trim()) headers["X-Gemini-Backup-Key"] = backupKey.trim();
-  if (mText.trim()) headers["X-Model-Text"] = mText.trim();
-  if (mImage.trim()) headers["X-Model-Image"] = mImage.trim();
-  if (mTts.trim()) headers["X-Model-Tts"] = mTts.trim();
-  if (mVideo.trim()) headers["X-Model-Video"] = mVideo.trim();
-  return headers;
 }
 
 interface HttpPayloadMeta {
@@ -79,9 +94,10 @@ function formatHttpDetail(params: {
 async function postJsonWithMeta<T>(
   url: string,
   body: unknown,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  extraHeaders?: Record<string, string>
 ): Promise<{ data: T; meta: HttpPayloadMeta }> {
-  const headers = await buildHeaders();
+  const headers = buildHeaders(extraHeaders);
   let res: Response;
   try {
     res = await fetch(url, {
@@ -99,7 +115,9 @@ async function postJsonWithMeta<T>(
       0,
       "NETWORK_ERROR",
       false,
-      err instanceof Error ? err.message : String(err ?? "")
+      err instanceof Error ? err.message : String(err ?? ""),
+      undefined,
+      "deepinfra"
     );
   }
 
@@ -136,7 +154,7 @@ async function postJsonWithMeta<T>(
         : undefined;
     const defaultMsg =
       res.status === 401
-        ? "Kunci API tidak valid atau otorisasi gagal (401). Periksa Secrets AI Studio atau key cadangan di halaman Pengaturan."
+        ? "API Key DeepInfra tidak valid atau otorisasi gagal (401). Periksa API Key di halaman Pengaturan."
         : `Permintaan gagal dengan kode ${res.status}.`;
     const detail = formatHttpDetail({
       status: res.status,
@@ -145,13 +163,19 @@ async function postJsonWithMeta<T>(
       rawSnippet,
       extra: finishReason ? `code=${code}, finishReason=${finishReason}` : `code=${code}`,
     });
+    const errAgentId =
+      payloadObj && typeof payloadObj.agentId === "string"
+        ? (payloadObj.agentId as AgentId)
+        : undefined;
     throw new AiApiError(
       payloadObj && typeof payloadObj.error === "string" ? payloadObj.error : defaultMsg,
       res.status,
       code,
       Boolean(payloadObj?.unavailable),
       detail,
-      finishReason
+      finishReason,
+      "deepinfra",
+      errAgentId
     );
   }
 
@@ -172,7 +196,9 @@ async function postJsonWithMeta<T>(
       res.status,
       "EMPTY_RESPONSE",
       false,
-      detail
+      detail,
+      undefined,
+      "deepinfra"
     );
   }
 
@@ -195,23 +221,24 @@ async function postJsonWithMeta<T>(
   };
 }
 
-async function postJson<T>(url: string, body: unknown, signal?: AbortSignal): Promise<T> {
-  const { data } = await postJsonWithMeta<T>(url, body, signal);
+async function postJson<T>(
+  url: string,
+  body: unknown,
+  signal?: AbortSignal,
+  extraHeaders?: Record<string, string>
+): Promise<T> {
+  const { data } = await postJsonWithMeta<T>(url, body, signal, extraHeaders);
   return data;
 }
 
-export async function getAiStatus(): Promise<{
-  hasEnvKey: boolean;
-  defaultApiVersion?: string;
-}> {
-  const res = await fetch("/api/ai/status");
-  if (!res.ok) {
-    return { hasEnvKey: false };
+export async function getAiStatus(): Promise<{ provider: ImageProviderId }> {
+  try {
+    const res = await fetch("/api/ai/status");
+    if (!res.ok) return { provider: "deepinfra" };
+    return (await res.json()) as { provider: ImageProviderId };
+  } catch {
+    return { provider: "deepinfra" };
   }
-  return (await res.json()) as {
-    hasEnvKey: boolean;
-    defaultApiVersion?: string;
-  };
 }
 
 export async function generateJsonText<T>(params: {
@@ -220,6 +247,7 @@ export async function generateJsonText<T>(params: {
   responseSchema?: Record<string, unknown>;
   lowThinking?: boolean;
   requiredKeys?: string[];
+  agentId?: AgentId;
   onFallbackModelUsed?: (info: {
     modelUsed: string;
     requestedModel?: string;
@@ -227,65 +255,178 @@ export async function generateJsonText<T>(params: {
   }) => void;
   signal?: AbortSignal;
 }): Promise<T> {
-  incrementSessionUsage("text");
-  const { data, meta } = await postJsonWithMeta<{
+  const effectiveAgentId: AgentId = params.agentId ?? "penulis_cerita";
+  const [agentCfg, deepInfraCfg] = await Promise.all([
+    loadAgentModelConfig(effectiveAgentId),
+    loadDeepInfraSettings(),
+  ]);
+
+  if (!deepInfraCfg.apiKey.trim()) {
+    throw new AiApiError(
+      DEEPINFRA_MISSING_KEY_MESSAGE,
+      401,
+      "DEEPINFRA_MISSING_KEY",
+      false,
+      undefined,
+      undefined,
+      "deepinfra",
+      effectiveAgentId
+    );
+  }
+
+  const { data: diData, meta: diMeta } = await postJsonWithMeta<{
     text?: string;
     parsed?: unknown;
     modelUsed?: string;
     requestedModel?: string;
-    fallbackUsed?: boolean;
-    apiVersionUsed?: string;
+    provider?: ImageProviderId;
+    agentId?: AgentId;
+    usage?: {
+      prompt_tokens: number;
+      completion_tokens: number;
+      total_tokens: number;
+    };
   }>(
-    "/api/ai/text",
+    "/api/ai/deepinfra-text",
     {
       prompt: params.prompt,
       systemInstruction: params.systemInstruction,
       responseSchema: params.responseSchema,
-      lowThinking: params.lowThinking,
+      requiredKeys: params.requiredKeys,
+      model: agentCfg.model,
+      expectJson: true,
+      agentId: effectiveAgentId,
     },
-    params.signal
+    params.signal,
+    { "X-DeepInfra-Key": deepInfraCfg.apiKey.trim() }
   );
 
+  // Hitung setiap panggilan teks yang benar-benar dijawab DeepInfra, termasuk jika respons gagal parse.
+  incrementSessionUsage("text");
+  const rawModelSnippet =
+    typeof diData.text === "string" && diData.text.trim()
+      ? diData.text.replace(/\s+/g, " ").trim().slice(0, 200)
+      : "";
+
   if (
-    data.parsed === null ||
-    data.parsed === undefined ||
-    typeof data.parsed !== "object" ||
-    Array.isArray(data.parsed)
+    diData.parsed === null ||
+    diData.parsed === undefined ||
+    typeof diData.parsed !== "object" ||
+    Array.isArray(diData.parsed)
   ) {
     throw new AiApiError(
-      "AI tidak mengembalikan hasil yang bisa dibaca. Coba lagi.",
-      meta.status,
-      "EMPTY_RESPONSE",
+      rawModelSnippet
+        ? `DeepInfra tidak mengembalikan JSON yang bisa dibaca. Cuplikan mentah: "${rawModelSnippet}"`
+        : "DeepInfra tidak mengembalikan JSON yang bisa dibaca. Coba ulang atau periksa model agen di Pengaturan.",
+      diMeta.status,
+      "DEEPINFRA_EMPTY_RESPONSE",
       false,
-      `${meta.detail} | parsed=${String(data.parsed)}`
+      `${diMeta.detail} | rawText=${rawModelSnippet || "(kosong)"}`,
+      undefined,
+      "deepinfra",
+      effectiveAgentId
     );
   }
 
-  const parsedObj = data.parsed as Record<string, unknown>;
+  const parsedObj = diData.parsed as Record<string, unknown>;
   if (params.requiredKeys && params.requiredKeys.length > 0) {
     const missing = params.requiredKeys.filter(
       (key) => !(key in parsedObj) || parsedObj[key] === undefined || parsedObj[key] === null
     );
     if (missing.length > 0) {
       throw new AiApiError(
-        `AI mengembalikan format yang tidak lengkap (kurang: ${missing.join(", ")})`,
-        meta.status,
-        "INCOMPLETE_FORMAT",
+        rawModelSnippet
+          ? `DeepInfra mengembalikan format yang tidak lengkap (kurang: ${missing.join(", ")}). Cuplikan mentah: "${rawModelSnippet}"`
+          : `DeepInfra mengembalikan format yang tidak lengkap (kurang: ${missing.join(", ")}).`,
+        diMeta.status,
+        "DEEPINFRA_INCOMPLETE_FORMAT",
         false,
-        `${meta.detail} | parsedKeys=${Object.keys(parsedObj).join(", ") || "(kosong)"}`
+        `${diMeta.detail} | parsedKeys=${Object.keys(parsedObj).join(", ") || "(kosong)"} | rawText=${rawModelSnippet || "(kosong)"}`,
+        undefined,
+        "deepinfra",
+        effectiveAgentId
       );
     }
   }
 
-  if (data.fallbackUsed && data.modelUsed) {
-    params.onFallbackModelUsed?.({
-      modelUsed: data.modelUsed,
-      requestedModel: data.requestedModel,
-      apiVersionUsed: data.apiVersionUsed,
-    });
+  return parsedObj as T;
+}
+
+export async function generateFlexibleJsonOrText(params: {
+  prompt: string;
+  systemInstruction?: string;
+  responseSchema?: Record<string, unknown>;
+  requiredKeys?: string[];
+  expectJson?: boolean;
+  agentId?: AgentId;
+  onFallbackModelUsed?: (info: {
+    modelUsed: string;
+    requestedModel?: string;
+    apiVersionUsed?: string;
+  }) => void;
+  signal?: AbortSignal;
+}): Promise<{
+  rawText: string;
+  parsed: Record<string, unknown> | null;
+  modelUsed?: string;
+}> {
+  const effectiveAgentId: AgentId = params.agentId ?? "prompt_engineer";
+  const [agentCfg, deepInfraCfg] = await Promise.all([
+    loadAgentModelConfig(effectiveAgentId),
+    loadDeepInfraSettings(),
+  ]);
+
+  if (!deepInfraCfg.apiKey.trim()) {
+    throw new AiApiError(
+      DEEPINFRA_MISSING_KEY_MESSAGE,
+      401,
+      "DEEPINFRA_MISSING_KEY",
+      false,
+      undefined,
+      undefined,
+      "deepinfra",
+      effectiveAgentId
+    );
   }
 
-  return parsedObj as T;
+  const { data: diData } = await postJsonWithMeta<{
+    text?: string;
+    parsed?: unknown;
+    modelUsed?: string;
+    requestedModel?: string;
+    provider?: ImageProviderId;
+    agentId?: AgentId;
+  }>(
+    "/api/ai/deepinfra-text",
+    {
+      prompt: params.prompt,
+      systemInstruction: params.systemInstruction,
+      responseSchema: params.responseSchema,
+      requiredKeys: params.requiredKeys,
+      model: agentCfg.model,
+      expectJson: params.expectJson ?? true,
+      agentId: effectiveAgentId,
+    },
+    params.signal,
+    { "X-DeepInfra-Key": deepInfraCfg.apiKey.trim() }
+  );
+
+  // Hitung setiap panggilan teks yang dikirim & dijawab DeepInfra, termasuk yang nantinya gagal parse.
+  incrementSessionUsage("text");
+
+  const parsedObj =
+    diData.parsed !== null &&
+    diData.parsed !== undefined &&
+    typeof diData.parsed === "object" &&
+    !Array.isArray(diData.parsed)
+      ? (diData.parsed as Record<string, unknown>)
+      : null;
+
+  return {
+    rawText: typeof diData.text === "string" ? diData.text : "",
+    parsed: parsedObj,
+    modelUsed: diData.modelUsed || agentCfg.model,
+  };
 }
 
 export interface ReferenceImageInput {
@@ -299,29 +440,59 @@ export async function generateImage(params: {
   referenceImages?: ReferenceImageInput[];
   highQuality?: boolean;
   signal?: AbortSignal;
-}): Promise<{ blob: Blob; mimeType: string }> {
-  incrementSessionUsage("image");
+}): Promise<{ blob: Blob; mimeType: string; provider?: ImageProviderId }> {
+  const deepInfraCfg = await loadDeepInfraSettings();
+  if (!deepInfraCfg.apiKey.trim()) {
+    throw new AiApiError(
+      DEEPINFRA_MISSING_KEY_MESSAGE,
+      401,
+      "DEEPINFRA_MISSING_KEY",
+      false,
+      undefined,
+      undefined,
+      "deepinfra"
+    );
+  }
+
   const encodedRefs = await Promise.all(
-    (params.referenceImages ?? []).map(async (ref) => ({
-      data: await blobToBase64(ref.blob),
-      mimeType: ref.blob.type || "image/png",
-      label: ref.label,
-    }))
+    (params.referenceImages ?? []).slice(0, 10).map(async (ref) => {
+      const rawMime = (ref.blob.type || "image/png").split(";")[0].trim().toLowerCase();
+      const mimeType = rawMime.startsWith("image/") ? rawMime : "image/png";
+      const base64 = await blobToBase64(ref.blob);
+      return {
+        dataUri: `data:${mimeType};base64,${base64}`,
+        mimeType,
+        label: ref.label?.trim() || undefined,
+      };
+    })
   );
 
-  const data = await postJson<{ data: string; mimeType: string }>(
-    "/api/ai/image",
-    {
-      prompt: params.prompt,
-      aspectRatio: params.aspectRatio || "16:9",
-      referenceImages: encodedRefs,
-      highQuality: params.highQuality,
-    },
-    params.signal
+  const payload: Record<string, unknown> = {
+    prompt: params.prompt,
+    aspectRatio: params.aspectRatio || "16:9",
+    endpoint: deepInfraCfg.endpoint,
+    model: deepInfraCfg.model,
+    mode: deepInfraCfg.mode,
+    megapixels: deepInfraCfg.megapixels,
+  };
+  if (encodedRefs.length > 0) {
+    payload.referenceImages = encodedRefs;
+  }
+
+  const data = await postJson<{ data: string; mimeType: string; provider?: ImageProviderId }>(
+    "/api/ai/deepinfra",
+    payload,
+    params.signal,
+    { "X-DeepInfra-Key": deepInfraCfg.apiKey.trim() }
   );
 
+  incrementSessionUsage("image");
   const blob = base64ToBlob(data.data, data.mimeType || "image/png");
-  return { blob, mimeType: data.mimeType || "image/png" };
+  return {
+    blob,
+    mimeType: data.mimeType || "image/png",
+    provider: "deepinfra",
+  };
 }
 
 export async function generateTts(params: {
@@ -329,31 +500,76 @@ export async function generateTts(params: {
   voiceName?: string;
   stylePrompt?: string;
   signal?: AbortSignal;
-}): Promise<{ wavBlob: Blob; durationSec: number }> {
-  incrementSessionUsage("tts");
+}): Promise<{
+  wavBlob: Blob;
+  durationSec: number;
+  voiceApplied?: boolean;
+  stylePromptApplied?: boolean;
+}> {
+  const deepInfraCfg = await loadDeepInfraSettings();
+  if (!deepInfraCfg.apiKey.trim()) {
+    throw new AiApiError(
+      DEEPINFRA_MISSING_KEY_MESSAGE,
+      401,
+      "DEEPINFRA_MISSING_KEY",
+      false,
+      undefined,
+      undefined,
+      "deepinfra"
+    );
+  }
+
   const data = await postJson<{
-    pcmBase64: string;
-    sampleRate?: number;
-    channels?: number;
-    bitDepth?: number;
+    audioBase64: string;
+    mimeType?: string;
+    modelUsed?: string;
+    provider?: ImageProviderId;
+    voiceApplied?: boolean;
+    stylePromptApplied?: boolean;
   }>(
-    "/api/ai/tts",
+    "/api/ai/deepinfra-tts",
     {
       text: params.text,
+      model: deepInfraCfg.ttsModel,
+      endpoint: deepInfraCfg.endpoint,
       voiceName: params.voiceName,
       stylePrompt: params.stylePrompt,
     },
-    params.signal
+    params.signal,
+    { "X-DeepInfra-Key": deepInfraCfg.apiKey.trim() }
   );
 
-  const pcmBytes = decodeBase64ToBytes(data.pcmBase64);
-  const { wavBlob, durationSec } = pcmToWav(
-    pcmBytes,
-    data.sampleRate ?? 24000,
-    data.channels ?? 1,
-    data.bitDepth ?? 16
-  );
-  return { wavBlob, durationSec };
+  if (!data.audioBase64) {
+    throw new AiApiError(
+      "DeepInfra tidak mengembalikan data audio TTS.",
+      502,
+      "DEEPINFRA_EMPTY_AUDIO",
+      false,
+      undefined,
+      undefined,
+      "deepinfra"
+    );
+  }
+
+  incrementSessionUsage("tts");
+  const mimeType = data.mimeType || "audio/wav";
+  const wavBlob = base64ToBlob(data.audioBase64, mimeType);
+  let durationSec = 1;
+  try {
+    const measured = await measureAudioDuration(wavBlob);
+    if (Number.isFinite(measured) && measured > 0) {
+      durationSec = measured;
+    }
+  } catch {
+    const approxWords = params.text.trim().split(/\s+/).filter(Boolean).length;
+    durationSec = Math.max(1, approxWords * 0.42);
+  }
+  return {
+    wavBlob,
+    durationSec,
+    voiceApplied: data.voiceApplied,
+    stylePromptApplied: data.stylePromptApplied,
+  };
 }
 
 export function mapVideoAspectRatio(ratio?: string): "16:9" | "9:16" {
@@ -361,7 +577,10 @@ export function mapVideoAspectRatio(ratio?: string): "16:9" | "9:16" {
   return "16:9";
 }
 
-export async function generateVideoFromImage(params: {
+export const AI_VIDEO_ENABLED = false;
+export const AI_VIDEO_DISABLED_MESSAGE = "Video AI dimatikan sementara.";
+
+export async function generateVideoFromImage(_params: {
   prompt: string;
   imageBlob?: Blob;
   aspectRatio?: "16:9" | "9:16" | "1:1" | "4:5" | "4:3";
@@ -369,32 +588,7 @@ export async function generateVideoFromImage(params: {
   quality?: "draft" | "standard";
   signal?: AbortSignal;
 }): Promise<{ blob: Blob; mimeType: string; usedAspectRatio: "16:9" | "9:16" }> {
-  incrementSessionUsage("video");
-  const imageBase64 = params.imageBlob ? await blobToBase64(params.imageBlob) : undefined;
-  const targetRatio = mapVideoAspectRatio(params.aspectRatio);
-  const data = await postJson<{
-    data: string;
-    mimeType: string;
-    usedAspectRatio?: "16:9" | "9:16";
-  }>(
-    "/api/ai/video",
-    {
-      prompt: params.prompt,
-      imageBase64,
-      imageMimeType: params.imageBlob?.type || "image/png",
-      aspectRatio: targetRatio,
-      durationSeconds: params.durationSeconds ?? 5,
-      quality: params.quality ?? "standard",
-    },
-    params.signal
-  );
-
-  const blob = base64ToBlob(data.data, data.mimeType || "video/mp4");
-  return {
-    blob,
-    mimeType: data.mimeType || "video/mp4",
-    usedAspectRatio: data.usedAspectRatio ?? targetRatio,
-  };
+  throw new AiApiError(AI_VIDEO_DISABLED_MESSAGE, 503, "VIDEO_DISABLED", true, undefined, undefined, "deepinfra");
 }
 
 function normalizeClientSegments(
@@ -444,7 +638,19 @@ export async function transcribeAudioForCaptions(params: {
   routeUsed?: string;
   apiVersionUsed?: string;
 }> {
-  incrementSessionUsage("transcribe");
+  const deepInfraCfg = await loadDeepInfraSettings();
+  if (!deepInfraCfg.apiKey.trim()) {
+    throw new AiApiError(
+      DEEPINFRA_MISSING_KEY_MESSAGE,
+      401,
+      "DEEPINFRA_MISSING_KEY",
+      false,
+      undefined,
+      undefined,
+      "deepinfra"
+    );
+  }
+
   const audioBase64 = await blobToBase64(params.audioBlob);
   const res = await postJson<{
     rawText?: string;
@@ -452,25 +658,27 @@ export async function transcribeAudioForCaptions(params: {
     timingMode?: "official" | "estimated";
     modelUsed?: string;
     routeUsed?: string;
-    apiVersionUsed?: string;
   }>(
-    "/api/ai/transcribe",
+    "/api/ai/deepinfra-transcribe",
     {
       audioBase64,
       mimeType: params.audioBlob.type || "audio/wav",
       durationSec: params.durationSec,
-      language: params.language,
+      language: params.language?.trim() || "Indonesian",
+      model: deepInfraCfg.sttModel,
+      endpoint: deepInfraCfg.endpoint,
     },
-    params.signal
+    params.signal,
+    { "X-DeepInfra-Key": deepInfraCfg.apiKey.trim() }
   );
 
+  incrementSessionUsage("transcribe");
   return {
     rawText: typeof res.rawText === "string" ? res.rawText : "",
     segments: normalizeClientSegments(Array.isArray(res.segments) ? res.segments : [], params.durationSec),
     timingMode: res.timingMode === "official" ? "official" : "estimated",
-    modelUsed: res.modelUsed,
-    routeUsed: res.routeUsed,
-    apiVersionUsed: res.apiVersionUsed,
+    modelUsed: res.modelUsed || deepInfraCfg.sttModel,
+    routeUsed: res.routeUsed || "deepinfra-stt",
   };
 }
 
@@ -484,34 +692,61 @@ export async function callAgentStep(params: {
   contents: unknown[];
   systemInstruction: string;
   functionDeclarations: unknown[];
+  agentId?: AgentId;
   signal?: AbortSignal;
 }): Promise<{
   candidateContent: unknown;
   text: string;
   functionCalls: AgentFunctionCall[];
   apiVersionUsed?: string;
+  provider?: ImageProviderId;
+  modelUsed?: string;
 }> {
-  incrementSessionUsage("text");
+  const effectiveAgentId: AgentId = params.agentId ?? "sutradara";
+  const [agentCfg, deepInfraCfg] = await Promise.all([
+    loadAgentModelConfig(effectiveAgentId),
+    loadDeepInfraSettings(),
+  ]);
+
+  if (!deepInfraCfg.apiKey.trim()) {
+    throw new AiApiError(
+      DEEPINFRA_MISSING_KEY_MESSAGE,
+      401,
+      "DEEPINFRA_MISSING_KEY",
+      false,
+      undefined,
+      undefined,
+      "deepinfra",
+      effectiveAgentId
+    );
+  }
+
   const res = await postJson<{
     candidateContent?: unknown;
     text?: string;
     functionCalls?: AgentFunctionCall[];
-    apiVersionUsed?: string;
+    modelUsed?: string;
+    provider?: ImageProviderId;
   }>(
-    "/api/ai/agent",
+    "/api/ai/deepinfra-text",
     {
       contents: params.contents,
       systemInstruction: params.systemInstruction,
       functionDeclarations: params.functionDeclarations,
+      model: agentCfg.model,
+      agentId: effectiveAgentId,
     },
-    params.signal
+    params.signal,
+    { "X-DeepInfra-Key": deepInfraCfg.apiKey.trim() }
   );
 
+  incrementSessionUsage("text");
   return {
     candidateContent: res.candidateContent ?? null,
     text: typeof res.text === "string" ? res.text : "",
     functionCalls: Array.isArray(res.functionCalls) ? res.functionCalls : [],
-    apiVersionUsed: res.apiVersionUsed,
+    provider: "deepinfra",
+    modelUsed: res.modelUsed || agentCfg.model,
   };
 }
 
@@ -541,13 +776,204 @@ export interface ConnectionTestResult {
   >;
 }
 
-export async function testAiConnections(includeVideo = false): Promise<ConnectionTestResult> {
-  incrementSessionUsage("text");
-  incrementSessionUsage("image");
-  incrementSessionUsage("tts");
-  incrementSessionUsage("transcribe");
-  if (includeVideo) {
-    incrementSessionUsage("video");
+function createSilentWavBase64(durationSec = 1, sampleRate = 16000): string {
+  const numSamples = Math.max(1, Math.floor(sampleRate * durationSec));
+  const dataSize = numSamples * 2;
+  const buffer = new ArrayBuffer(44 + dataSize);
+  const view = new DataView(buffer);
+  const writeStr = (offset: number, s: string) => {
+    for (let i = 0; i < s.length; i++) view.setUint8(offset + i, s.charCodeAt(i));
+  };
+  writeStr(0, "RIFF");
+  view.setUint32(4, 36 + dataSize, true);
+  writeStr(8, "WAVE");
+  writeStr(12, "fmt ");
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true);
+  view.setUint16(22, 1, true);
+  view.setUint32(24, sampleRate, true);
+  view.setUint32(28, sampleRate * 2, true);
+  view.setUint16(32, 2, true);
+  view.setUint16(34, 16, true);
+  writeStr(36, "data");
+  view.setUint32(40, dataSize, true);
+
+  const bytes = new Uint8Array(buffer);
+  let binary = "";
+  const chunkSize = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
   }
-  return postJson<ConnectionTestResult>("/api/ai/test", { includeVideo });
+  return btoa(binary);
+}
+
+export async function testAiConnections(): Promise<ConnectionTestResult> {
+  const [textAgentCfg, deepInfraCfg] = await Promise.all([
+    loadAgentModelConfig("penulis_cerita"),
+    loadDeepInfraSettings(),
+  ]);
+
+  const videoEntry = {
+    model: "Video AI",
+    ok: null as boolean | null,
+    message: AI_VIDEO_DISABLED_MESSAGE,
+    routeUsed: "nonaktif",
+  };
+
+  if (!deepInfraCfg.apiKey.trim()) {
+    return {
+      results: {
+        text: {
+          model: textAgentCfg.model,
+          ok: false,
+          message: DEEPINFRA_MISSING_KEY_MESSAGE,
+          routeUsed: "deepinfra",
+        },
+        image: {
+          model: deepInfraCfg.model,
+          ok: false,
+          message: DEEPINFRA_MISSING_KEY_MESSAGE,
+          routeUsed: "deepinfra",
+        },
+        tts: {
+          model: deepInfraCfg.ttsModel,
+          ok: false,
+          message: DEEPINFRA_MISSING_KEY_MESSAGE,
+          routeUsed: "deepinfra-tts",
+        },
+        transcribe: {
+          model: deepInfraCfg.sttModel,
+          ok: false,
+          message: DEEPINFRA_MISSING_KEY_MESSAGE,
+          routeUsed: "deepinfra-stt",
+        },
+        video: videoEntry,
+      },
+    };
+  }
+
+  const diHeaders = { "X-DeepInfra-Key": deepInfraCfg.apiKey.trim() };
+
+  const textPromise = (async () => {
+    try {
+      const diRes = await postJson<{ modelUsed?: string }>(
+        "/api/ai/deepinfra-text",
+        {
+          prompt: 'Balas singkat dengan JSON: {"ok": true}',
+          model: textAgentCfg.model,
+          expectJson: true,
+          agentId: "penulis_cerita",
+        },
+        undefined,
+        diHeaders
+      );
+      incrementSessionUsage("text");
+      return {
+        model: diRes.modelUsed || textAgentCfg.model,
+        ok: true,
+        message: "Koneksi teks DeepInfra berhasil.",
+        routeUsed: "deepinfra",
+      };
+    } catch (err) {
+      return {
+        model: textAgentCfg.model,
+        ok: false,
+        message:
+          err instanceof Error
+            ? err.message
+            : "Gagal menguji koneksi teks DeepInfra.",
+        routeUsed: "deepinfra",
+      };
+    }
+  })();
+
+  const imageEntry = {
+    model: deepInfraCfg.model,
+    ok: null as boolean | null,
+    message:
+      "Dilewati (hemat biaya — gunakan Uji sistem kecil untuk tes gambar DeepInfra).",
+    routeUsed: "deepinfra",
+  };
+
+  const ttsPromise = (async () => {
+    try {
+      const ttsRes = await postJson<{ audioBase64?: string; modelUsed?: string }>(
+        "/api/ai/deepinfra-tts",
+        {
+          text: "Tes suara",
+          model: deepInfraCfg.ttsModel,
+          endpoint: deepInfraCfg.endpoint,
+        },
+        undefined,
+        diHeaders
+      );
+      if (!ttsRes.audioBase64) {
+        throw new Error("Respons audio TTS kosong.");
+      }
+      incrementSessionUsage("tts");
+      return {
+        model: ttsRes.modelUsed || deepInfraCfg.ttsModel,
+        ok: true,
+        message: "Koneksi suara (TTS) DeepInfra berhasil.",
+        routeUsed: "deepinfra-tts",
+      };
+    } catch (err) {
+      return {
+        model: deepInfraCfg.ttsModel,
+        ok: false,
+        message:
+          err instanceof Error
+            ? err.message
+            : "Gagal menguji koneksi TTS DeepInfra.",
+        routeUsed: "deepinfra-tts",
+      };
+    }
+  })();
+
+  const sttPromise = (async () => {
+    try {
+      const sttRes = await postJson<{ modelUsed?: string; routeUsed?: string }>(
+        "/api/ai/deepinfra-transcribe",
+        {
+          audioBase64: createSilentWavBase64(1, 16000),
+          mimeType: "audio/wav",
+          durationSec: 1,
+          language: "Indonesian",
+          model: deepInfraCfg.sttModel,
+          endpoint: deepInfraCfg.endpoint,
+        },
+        undefined,
+        diHeaders
+      );
+      incrementSessionUsage("transcribe");
+      return {
+        model: sttRes.modelUsed || deepInfraCfg.sttModel,
+        ok: true,
+        message: "Koneksi transkripsi (STT) DeepInfra berhasil.",
+        routeUsed: sttRes.routeUsed || "deepinfra-stt",
+      };
+    } catch (err) {
+      return {
+        model: deepInfraCfg.sttModel,
+        ok: false,
+        message:
+          err instanceof Error
+            ? err.message
+            : "Gagal menguji koneksi transkripsi DeepInfra.",
+        routeUsed: "deepinfra-stt",
+      };
+    }
+  })();
+
+  const [text, tts, transcribe] = await Promise.all([textPromise, ttsPromise, sttPromise]);
+
+  return {
+    results: {
+      text,
+      image: imageEntry,
+      tts,
+      transcribe,
+      video: videoEntry,
+    },
+  };
 }

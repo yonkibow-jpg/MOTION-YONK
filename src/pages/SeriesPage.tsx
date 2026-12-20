@@ -25,20 +25,53 @@ import {
 import { ConfirmCost } from "../components/shared/ConfirmCost";
 import { BlobAudio, BlobImage, BlobVideo } from "../components/shared/BlobMedia";
 import { ProgressList } from "../components/shared/ProgressList";
+import { ScriptUploadButton } from "../components/shared/ScriptUploadButton";
 import { StepHeader } from "../components/shared/StepHeader";
 import { StylePicker } from "../components/shared/StylePicker";
 import { VideoResultPanel } from "../components/shared/VideoResultPanel";
-import { TTS_VOICES, TtsVoiceId } from "../config/models";
-import { SERIES_STYLES } from "../config/styles";
 import {
+  AgentPlanSummaryCard,
+  PromptPreviewPanel,
+} from "../components/shared/AgentInspector";
+import {
+  DEFAULT_LANGUAGE,
+  normalizeLanguageOption,
+  SUPPORTED_LANGUAGES,
+} from "../config/languages";
+import { TTS_VOICES, TtsVoiceId } from "../config/models";
+import { normalizeSeriesStyleId, SERIES_STYLES } from "../config/styles";
+import {
+  AI_VIDEO_DISABLED_MESSAGE,
+  AI_VIDEO_ENABLED,
   AiApiError,
   generateImage,
-  generateJsonText,
   generateTts,
   generateVideoFromImage,
+  getErrorAgentId,
   getErrorDetail,
+  isDeepInfraError,
   ReferenceImageInput,
 } from "../lib/ai";
+import { AgentId } from "../config/agentModels";
+import { DEEPINFRA_MISSING_KEY_MESSAGE } from "../config/deepinfra";
+import { useImageProviderStatus } from "../lib/imageProvider";
+import { DeepInfraMissingKeyNotice } from "../components/shared/DeepInfraFallbackBanner";
+import {
+  AgentCriticReport,
+  AgentStoryBible,
+  AgentTempo,
+  AgentVoiceDirection,
+  ConsistencyGuardAgent,
+  CostGuardAgent,
+  DirectorAgent,
+  PromptEngineerAgent,
+  QualityCriticAgent,
+  VoiceDirectorAgent,
+  loadSharedStoryBible,
+  pickExpectedCharacterTraits,
+  runSeriesAgentsPlan,
+  saveSharedStoryBible,
+} from "../lib/agents";
 import {
   pickRandomMotion,
   renderVideo,
@@ -55,9 +88,9 @@ import {
 } from "../lib/cost";
 import { BridgeMediaPayload } from "../lib/mediaStudioUtils";
 import { QueueItemState } from "../lib/queue";
+import { calculateCostScore, formatCostScore } from "../lib/usage";
 import {
   addToLibrary,
-  deleteProject,
   getAsset,
   getLatestProjectByTool,
   getProject,
@@ -101,6 +134,11 @@ interface SeriesShot {
   locationName: string;
   visualDescription: string;
   cameraAngle: string;
+  cameraMotion?: string;
+  tempo?: AgentTempo;
+  transitionNote?: string;
+  voiceDirection?: AgentVoiceDirection;
+  customImagePrompt?: string;
   speaker: string;
   dialogue: string;
   durationSec: number;
@@ -120,6 +158,7 @@ interface SeriesEpisode {
   finalVideoAssetId?: string;
   finalVideoExt?: "mp4" | "webm";
   finalVideoDurationSec?: number;
+  savedVideoAssetId?: string;
 }
 
 interface SeriesProjectState {
@@ -129,6 +168,8 @@ interface SeriesProjectState {
   styleId: string;
   format: SeriesFormat;
   language: string;
+  visualDirection?: string;
+  useSharedBible?: boolean;
   productionMode: ProductionMode;
   videoQuality: VideoQuality;
   captionsEnabled: boolean;
@@ -140,15 +181,8 @@ interface SeriesProjectState {
   characters: SeriesCharacter[];
   locations: SeriesLocation[];
   episodes: SeriesEpisode[];
+  criticReport?: AgentCriticReport | null;
 }
-
-const LANGUAGES = [
-  "Bahasa Indonesia",
-  "English",
-  "日本語 (Jepang)",
-  "한국어 (Korea)",
-  "Español",
-];
 
 function createDefaultSeries(): SeriesProjectState {
   return {
@@ -157,7 +191,9 @@ function createDefaultSeries(): SeriesProjectState {
     scriptText: "",
     styleId: SERIES_STYLES[0].id,
     format: "9:16",
-    language: "Bahasa Indonesia",
+    language: DEFAULT_LANGUAGE,
+    visualDirection: "",
+    useSharedBible: true,
     productionMode: "voice-image",
     videoQuality: "draft",
     captionsEnabled: true,
@@ -167,32 +203,8 @@ function createDefaultSeries(): SeriesProjectState {
     characters: [],
     locations: [],
     episodes: [],
+    criticReport: null,
   };
-}
-
-async function extractTextFromUploadedScript(file: File): Promise<string> {
-  const lower = file.name.toLowerCase();
-  if (lower.endsWith(".docx")) {
-    const buf = await file.arrayBuffer();
-    const JSZip = (await import("jszip")).default;
-    const zip = await JSZip.loadAsync(buf);
-    const docXmlFile = zip.file("word/document.xml");
-    if (!docXmlFile) {
-      throw new Error("Berkas DOCX tidak berisi word/document.xml yang valid.");
-    }
-    const xmlStr = await docXmlFile.async("string");
-    const doc = new DOMParser().parseFromString(xmlStr, "application/xml");
-    const paragraphs = Array.from(doc.getElementsByTagName("w:p"));
-    const lines = paragraphs
-      .map((p) => {
-        const texts = Array.from(p.getElementsByTagName("w:t"));
-        return texts.map((t) => t.textContent ?? "").join("");
-      })
-      .map((l) => l.trim())
-      .filter(Boolean);
-    return lines.join("\n\n");
-  }
-  return await file.text();
 }
 
 function splitDialogueIntoChunks(dialogue: string, maxWords = 10): string[] {
@@ -208,12 +220,14 @@ function splitDialogueIntoChunks(dialogue: string, maxWords = 10): string[] {
 interface SeriesPageProps {
   initialProjectId?: string | null;
   onConsumeInitialProject?: () => void;
+  onBackToHub?: () => void;
   onSendToMediaStudio?: (payload: BridgeMediaPayload) => Promise<void>;
 }
 
 export function SeriesPage({
   initialProjectId,
   onConsumeInitialProject,
+  onBackToHub,
   onSendToMediaStudio,
 }: SeriesPageProps) {
   const [state, setState] = useState<SeriesProjectState>(createDefaultSeries);
@@ -221,9 +235,11 @@ export function SeriesPage({
   const [moreOpen, setMoreOpen] = useState(false);
 
   const [uploadError, setUploadError] = useState("");
+  const [uploadResetKey, setUploadResetKey] = useState(0);
   const [analyzing, setAnalyzing] = useState(false);
   const [analyzeError, setAnalyzeError] = useState("");
   const [analyzeErrorDetail, setAnalyzeErrorDetail] = useState("");
+  const [analyzeErrorAgentId, setAnalyzeErrorAgentId] = useState<AgentId | null>(null);
   const [fallbackModelNotice, setFallbackModelNotice] = useState("");
 
   // Active tab in Step 2: "sheets" or episode id
@@ -239,6 +255,7 @@ export function SeriesPage({
     { type: "sheets" } | { type: "episode"; episodeId: string } | null
   >(null);
 
+  const imageProviderStatus = useImageProviderStatus();
   const [isRunning, setIsRunning] = useState(false);
   const [queueItems, setQueueItems] = useState<QueueItemState[]>([]);
   const [runError, setRunError] = useState("");
@@ -247,6 +264,8 @@ export function SeriesPage({
   const [episodeVideoBlobs, setEpisodeVideoBlobs] = useState<Record<string, Blob>>({});
   const [episodeTabInterrupted, setEpisodeTabInterrupted] = useState<Record<string, boolean>>({});
   const [busyItemId, setBusyItemId] = useState<string | null>(null);
+  const [sharedSyncedNotice, setSharedSyncedNotice] = useState("");
+  const [sharedBibleRev, setSharedBibleRev] = useState(0);
 
   const abortRef = useRef<AbortController | null>(null);
   const activeBatchRef = useRef<{ type: "sheets" } | { type: "episode"; episodeId: string } | null>(
@@ -263,7 +282,19 @@ export function SeriesPage({
         : await getLatestProjectByTool<SeriesProjectState>("series");
       if (!active) return;
       if (rec?.data) {
-        setState(rec.data);
+        setState({
+          ...rec.data,
+          productionMode:
+            !AI_VIDEO_ENABLED && rec.data.productionMode === "video"
+              ? "voice-image"
+              : rec.data.productionMode,
+          styleId: normalizeSeriesStyleId(rec.data.styleId),
+          format: rec.data.format === "16:9" ? "16:9" : "9:16",
+          language: normalizeLanguageOption(rec.data.language),
+          visualDirection: rec.data.visualDirection ?? "",
+          useSharedBible: rec.data.useSharedBible ?? true,
+          criticReport: rec.data.criticReport ?? null,
+        });
         if (rec.data.episodes.length > 0 && rec.data.characters.every((c) => c.sheetAssetId)) {
           setActiveSubTab(rec.data.episodes[0].id);
         } else {
@@ -301,37 +332,33 @@ export function SeriesPage({
     return () => clearTimeout(timer);
   }, [state, hydrated]);
 
-  const handleUploadScript = async (e: ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    setUploadError("");
-    try {
-      const extracted = await extractTextFromUploadedScript(file);
-      if (!extracted.trim()) {
-        setUploadError("Berkas naskah kosong atau tidak terbaca.");
-      } else {
-        setState((p) => ({ ...p, scriptText: extracted.trim() }));
-      }
-    } catch (err) {
-      setUploadError(
-        err instanceof Error
-          ? err.message
-          : "Gagal membaca berkas naskah. Coba gunakan .txt, .md, atau .docx standar."
-      );
-    }
-    e.target.value = "";
-  };
-
   const handleResetProject = async () => {
-    await deleteProject(state.id).catch(() => {});
-    setState(createDefaultSeries());
+    abortRef.current?.abort();
+    previewAudioRef.current?.pause();
+    const fresh = createDefaultSeries();
+    setState(fresh);
     setEpisodeVideoBlobs({});
+    setEpisodeTabInterrupted({});
     setQueueItems([]);
+    setRenderProgress(null);
+    setConfirmOpen(false);
+    setPendingAction(null);
+    setUploadError("");
+    setUploadResetKey((k) => k + 1);
     setRunError("");
+    setAiVideoUnavailableMsg("");
     setAnalyzeError("");
     setAnalyzeErrorDetail("");
     setFallbackModelNotice("");
     setActiveSubTab("sheets");
+    setMoreOpen(false);
+    await saveProject({
+      id: fresh.id,
+      tool: "series",
+      title: fresh.title,
+      updatedAt: Date.now(),
+      data: fresh,
+    }).catch(() => {});
   };
 
   const handleAnalyzeScript = async () => {
@@ -345,168 +372,23 @@ export function SeriesPage({
     setAnalyzeError("");
     setAnalyzeErrorDetail("");
     setFallbackModelNotice("");
+    setSharedSyncedNotice("");
 
     const selectedStyle =
       SERIES_STYLES.find((s) => s.id === state.styleId) ?? SERIES_STYLES[0];
 
     try {
-      const schema = {
-        type: "OBJECT",
-        properties: {
-          title: { type: "STRING" },
-          characters: {
-            type: "ARRAY",
-            items: {
-              type: "OBJECT",
-              properties: {
-                name: { type: "STRING" },
-                age: { type: "STRING" },
-                face: { type: "STRING" },
-                hair: { type: "STRING" },
-                outfit: { type: "STRING" },
-                signatureColors: { type: "STRING" },
-                voiceTraits: { type: "STRING" },
-                suggestedVoice: { type: "STRING" },
-              },
-              required: [
-                "name",
-                "age",
-                "face",
-                "hair",
-                "outfit",
-                "signatureColors",
-                "voiceTraits",
-                "suggestedVoice",
-              ],
-            },
-          },
-          locations: {
-            type: "ARRAY",
-            items: {
-              type: "OBJECT",
-              properties: {
-                name: { type: "STRING" },
-                visualDescription: { type: "STRING" },
-                lighting: { type: "STRING" },
-              },
-              required: ["name", "visualDescription", "lighting"],
-            },
-          },
-          episodes: {
-            type: "ARRAY",
-            items: {
-              type: "OBJECT",
-              properties: {
-                title: { type: "STRING" },
-                summary: { type: "STRING" },
-                scenes: {
-                  type: "ARRAY",
-                  items: {
-                    type: "OBJECT",
-                    properties: {
-                      sceneTitle: { type: "STRING" },
-                      locationName: { type: "STRING" },
-                      shots: {
-                        type: "ARRAY",
-                        items: {
-                          type: "OBJECT",
-                          properties: {
-                            visualDescription: { type: "STRING" },
-                            cameraAngle: { type: "STRING" },
-                            speaker: { type: "STRING" },
-                            dialogue: { type: "STRING" },
-                            durationSec: { type: "NUMBER" },
-                          },
-                          required: [
-                            "visualDescription",
-                            "cameraAngle",
-                            "speaker",
-                            "dialogue",
-                            "durationSec",
-                          ],
-                        },
-                      },
-                    },
-                    required: ["sceneTitle", "locationName", "shots"],
-                  },
-                },
-              },
-              required: ["title", "summary", "scenes"],
-            },
-          },
-        },
-        required: ["title", "characters", "locations", "episodes"],
-      };
-
-      const prompt = `Analisis naskah serial berikut dan pecah menjadi struktur produksi episode:
-
-Gaya visual: ${selectedStyle.name} (${selectedStyle.styleSentence})
-Bahasa dialog: ${state.language}
-
-ATURAN WAJIB:
-1. Daftarkan seluruh karakter penting beserta ciri fisik konsisten (usia, wajah, rambut, pakaian, warna ciri, dan sifat suara) serta suggestedVoice dari daftar: Kore, Puck, Charon, Fenrir, Zephyr.
-2. Daftarkan lokasi-lokasi utama beserta deskripsi visual (dalam bahasa Inggris) dan pencahayaannya.
-3. Pecah naskah menjadi 1 atau beberapa episode. Setiap episode berisi adegan, dan tiap adegan dipecah menjadi shot berdurasi <= 8 detik.
-4. ATURAN DIALOG KETAT: Maksimal 10 kata per shot untuk dialog. Jika satu kalimat dialog lebih panjang dari 10 kata, WAJIB dipecah ke beberapa shot berurutan dengan speaker yang sama agar lip-sync/timing tetap bersih.
-5. Gunakan speaker kosong ("") jika shot hanya aksi tanpa dialog.
-6. Field visualDescription dan cameraAngle wajib ditulis dalam Bahasa Inggris deskriptif yang konsisten untuk model gambar AI. Field title, summary, dan dialogue menggunakan ${state.language}.
-
-NASKAH:
-${state.scriptText.slice(0, 28000)}`;
-
-      interface RawAnalysis {
-        title: string;
-        characters: Array<{
-          name: string;
-          age: string;
-          face: string;
-          hair: string;
-          outfit: string;
-          signatureColors: string;
-          voiceTraits: string;
-          suggestedVoice: string;
-        }>;
-        locations: Array<{
-          name: string;
-          visualDescription: string;
-          lighting: string;
-        }>;
-        episodes: Array<{
-          title: string;
-          summary: string;
-          scenes: Array<{
-            sceneTitle: string;
-            locationName: string;
-            shots: Array<{
-              visualDescription: string;
-              cameraAngle: string;
-              speaker: string;
-              dialogue: string;
-              durationSec: number;
-            }>;
-          }>;
-        }>;
-      }
-
-      const systemInstruction = `Anda adalah penulis skenario serial profesional, perancang karakter, sekaligus pengarah sinematografi.
-
-ATURAN ANALISIS NASKAH & BUKU KARAKTER:
-1. Analisis naskah secara menyeluruh menjadi struktur episode -> adegan (scenes) -> shot.
-2. Buat buku karakter yang detail dan konsisten (usia, wajah, rambut, pakaian lengkap, warna ciri khas, sifat suara, serta pilihan suara TTS dari daftar) agar tampilan dan suara setiap karakter konsisten di semua episode dan shot.
-3. Buat daftar lokasi utama dengan deskripsi visual arsitektur, properti, dan pencahayaan yang konsisten.
-
-ATURAN PERENCANAAN SHOT PER EPISODE:
-1. Setiap shot berdurasi maksimal 8 detik (durationSec <= 8).
-2. ATURAN DIALOG KETAT: Maksimal 10 kata per shot. Jika kalimat dialog lebih panjang dari 10 kata, pecah kalimat tersebut secara berurutan ke shot berikutnya dengan pembicara (speaker) yang sama.
-3. JANGAN MENGUBAH ISI DIALOG PENGGUNA: pertahankan kalimat, pilihan kata, dan makna dialog asli dari naskah pengguna apa adanya.
-4. Sertakan sudut kamera (cameraAngle) yang sinematik serta deskripsi visual shot (visualDescription) yang menjaga kesinambungan visual (posisi karakter, ekspresi, pakaian, pencahayaan, latar) dengan shot sebelumnya dalam adegan yang sama.
-5. Keluaran WAJIB HANYA JSON yang valid sesuai skema tanpa teks tambahan di luar JSON.`;
-
-      const result = await generateJsonText<Partial<RawAnalysis>>({
-        prompt,
-        systemInstruction,
-        responseSchema: schema,
-        requiredKeys: ["characters", "episodes"],
+      const sharedBible =
+        state.useSharedBible !== false ? loadSharedStoryBible() : null;
+      const plan = await runSeriesAgentsPlan({
+        scriptText: state.scriptText,
+        styleName: selectedStyle.name,
+        styleSentence: selectedStyle.styleSentence,
+        format: state.format,
+        language: state.language,
+        visualDirection: state.visualDirection,
+        validVoices: TTS_VOICES.map((v) => v.id),
+        sharedBible,
         onFallbackModelUsed: ({ modelUsed }) => {
           setFallbackModelNotice(`Memakai model cadangan: ${modelUsed}`);
         },
@@ -514,66 +396,52 @@ ATURAN PERENCANAAN SHOT PER EPISODE:
 
       const validVoiceIds = new Set(TTS_VOICES.map((v) => v.id));
 
-      const characters: SeriesCharacter[] = (result?.characters ?? []).map((c, idx) => {
-        const picked = validVoiceIds.has(c?.suggestedVoice as TtsVoiceId)
+      const characters: SeriesCharacter[] = plan.characters.map((c, idx) => {
+        const picked = validVoiceIds.has(c.suggestedVoice as TtsVoiceId)
           ? (c.suggestedVoice as TtsVoiceId)
           : TTS_VOICES[idx % TTS_VOICES.length].id;
         return {
-          id: `char_${crypto.randomUUID()}`,
-          name: c?.name || `Karakter ${idx + 1}`,
-          age: c?.age || "",
-          face: c?.face || "",
-          hair: c?.hair || "",
-          outfit: c?.outfit || "",
-          signatureColors: c?.signatureColors || "",
-          voiceTraits: c?.voiceTraits || "",
+          id: c.id || `char_${crypto.randomUUID()}`,
+          name: c.name,
+          age: c.age,
+          face: c.face,
+          hair: c.hair,
+          outfit: c.outfit,
+          signatureColors: c.signatureColors,
+          voiceTraits: c.voiceTraits,
           voiceId: picked,
           locked: false,
         };
       });
 
-      const locations: SeriesLocation[] = (result?.locations ?? []).map((l, idx) => ({
-        id: `loc_${crypto.randomUUID()}`,
-        name: l?.name || `Lokasi ${idx + 1}`,
-        visualDescription: l?.visualDescription || "",
-        lighting: l?.lighting || "Cahaya alami konsisten",
+      const locations: SeriesLocation[] = plan.locations.map((l) => ({
+        id: l.id || `loc_${crypto.randomUUID()}`,
+        name: l.name,
+        visualDescription: l.visualDescription,
+        lighting: l.lighting || "Cahaya alami konsisten",
         locked: false,
       }));
 
-      const episodes: SeriesEpisode[] = (result?.episodes ?? []).map((ep, epIdx) => {
-        const shots: SeriesShot[] = [];
-        for (const sc of ep?.scenes ?? []) {
-          for (const rawShot of sc?.shots ?? []) {
-            const dlg = (rawShot?.dialogue || "").trim();
-            const chunks = dlg ? splitDialogueIntoChunks(dlg, 10) : [""];
-            for (let ci = 0; ci < chunks.length; ci++) {
-              shots.push({
-                id: `shot_${crypto.randomUUID()}`,
-                sceneTitle: sc?.sceneTitle || "Adegan",
-                locationName: sc?.locationName || locations[0]?.name || "",
-                visualDescription:
-                  ci === 0
-                    ? rawShot?.visualDescription || "Scene visual"
-                    : `${rawShot?.visualDescription || "Scene visual"}, continuing the dialogue expression seamlessly`,
-                cameraAngle: rawShot?.cameraAngle || "Medium shot",
-                speaker: rawShot?.speaker || "",
-                dialogue: chunks[ci],
-                durationSec: Math.min(
-                  8,
-                  Math.max(2.5, Number(rawShot?.durationSec) || 4)
-                ),
-                status: "pending",
-              });
-            }
-          }
-        }
-        return {
-          id: `ep_${crypto.randomUUID()}`,
-          title: ep?.title || `Episode ${epIdx + 1}`,
-          summary: ep?.summary || "",
-          shots,
-        };
-      });
+      const episodes: SeriesEpisode[] = plan.episodes.map((ep) => ({
+        id: `ep_${crypto.randomUUID()}`,
+        title: ep.title,
+        summary: ep.summary,
+        shots: ep.shots.map((sh) => ({
+          id: `shot_${crypto.randomUUID()}`,
+          sceneTitle: sh.sceneTitle,
+          locationName: sh.locationName || locations[0]?.name || "",
+          visualDescription: sh.visualDescription,
+          cameraAngle: sh.cameraAngle,
+          cameraMotion: sh.cameraMotion,
+          tempo: sh.tempo,
+          transitionNote: sh.transitionNote,
+          voiceDirection: sh.voiceDirection,
+          speaker: sh.speaker,
+          dialogue: sh.dialogue,
+          durationSec: sh.durationSec,
+          status: "pending",
+        })),
+      }));
 
       if (!episodes.length) {
         throw new Error("AI tidak menghasilkan daftar episode. Coba perjelas naskah Anda.");
@@ -582,10 +450,11 @@ ATURAN PERENCANAAN SHOT PER EPISODE:
       setState((p) => ({
         ...p,
         step: 2,
-        title: result?.title || "Serial Baru",
+        title: plan.title || "Serial Baru",
         characters,
         locations,
         episodes,
+        criticReport: plan.criticReport,
       }));
       setActiveSubTab("sheets");
     } catch (err) {
@@ -593,6 +462,7 @@ ATURAN PERENCANAAN SHOT PER EPISODE:
         err instanceof Error ? err.message : "Gagal menganalisis naskah menjadi serial."
       );
       setAnalyzeErrorDetail(getErrorDetail(err));
+      setAnalyzeErrorAgentId(isDeepInfraError(err) ? getErrorAgentId(err) ?? "penulis_cerita" : null);
     } finally {
       setAnalyzing(false);
     }
@@ -620,20 +490,159 @@ ATURAN PERENCANAAN SHOT PER EPISODE:
     }
   };
 
+  const buildSeriesBibleFromState = (snap: SeriesProjectState = stateRef.current): AgentStoryBible => ({
+    title: snap.title.trim() || "Serial Baru",
+    location: snap.locations[0]?.name || "",
+    lighting: snap.locations[0]?.lighting || "Cahaya alami konsisten",
+    characters: snap.characters.map((c) => ({
+      id: c.id,
+      name: c.name,
+      face: c.face,
+      hair: c.hair,
+      age: c.age,
+      outfit: c.outfit,
+      signatureColors: c.signatureColors,
+      voiceTraits: c.voiceTraits,
+    })),
+    locations: snap.locations.map((l) => ({
+      id: l.id,
+      name: l.name,
+      visualDescription: l.visualDescription,
+      lighting: l.lighting,
+    })),
+    sourceTool: "series",
+    updatedAt: Date.now(),
+  });
+
+  const buildShotPromptBundle = (
+    shot: SeriesShot,
+    snap: SeriesProjectState = stateRef.current,
+    options?: { forceRebuild?: boolean }
+  ) => {
+    const style = SERIES_STYLES.find((s) => s.id === snap.styleId) ?? SERIES_STYLES[0];
+    const matchedLoc = snap.locations.find(
+      (l) => l.name.toLowerCase() === shot.locationName.toLowerCase()
+    );
+    const speakerChar = snap.characters.find(
+      (c) => c.name.toLowerCase() === shot.speaker.toLowerCase()
+    );
+    const baseBible = buildSeriesBibleFromState(snap);
+    const shotBible: AgentStoryBible = {
+      ...baseBible,
+      location: matchedLoc?.name || shot.locationName || baseBible.location,
+      lighting: matchedLoc?.lighting || baseBible.lighting,
+    };
+    const relevantCharNames = ConsistencyGuardAgent.detectRelevantCharacters(shotBible, [
+      shot.visualDescription,
+      shot.speaker,
+      shot.dialogue,
+    ]);
+
+    return PromptEngineerAgent.buildBundle({
+      mode: "image",
+      subjectAndAction: shot.visualDescription.trim()
+        ? shot.sceneTitle.trim() &&
+          !shot.visualDescription.toLowerCase().includes(shot.sceneTitle.trim().toLowerCase())
+          ? `${shot.visualDescription.trim().replace(/[.]+$/, "")}. Scene: ${shot.sceneTitle.trim()}`
+          : shot.visualDescription.trim()
+        : "",
+      compositionOrCamera: shot.cameraAngle,
+      cameraMotion: shot.cameraMotion,
+      tempo: shot.tempo ?? "sedang",
+      transitionNote: shot.transitionNote,
+      styleSentence: style.styleSentence,
+      aspectRatio: snap.format,
+      visualDirection: snap.visualDirection,
+      bible: shotBible,
+      projectLighting: shotBible.lighting,
+      focusCharacterNames: relevantCharNames,
+      focusLocationName: matchedLoc?.name || shot.locationName,
+      dialogueForVideo: shot.dialogue,
+      voiceBaseHint: speakerChar?.voiceTraits,
+      voiceDirection: shot.voiceDirection,
+      language: snap.language,
+      extraRules: "Match character and outfit references cleanly.",
+      customImagePrompt: options?.forceRebuild ? undefined : shot.customImagePrompt,
+    });
+  };
+
+  const evaluateSeriesCritic = (
+    targetShots: SeriesShot[],
+    snap: SeriesProjectState = stateRef.current
+  ): AgentCriticReport => {
+    const style = SERIES_STYLES.find((s) => s.id === snap.styleId) ?? SERIES_STYLES[0];
+    const baseBible = buildSeriesBibleFromState(snap);
+    return QualityCriticAgent.evaluatePlan({
+      items: targetShots.map((sh, i) => {
+        const bundle = buildShotPromptBundle(sh, snap);
+        const relevantChars = ConsistencyGuardAgent.detectRelevantCharacters(baseBible, [
+          sh.visualDescription,
+          sh.speaker,
+          sh.dialogue,
+        ]);
+        return {
+          label: `Shot ${i + 1}`,
+          scenePrompt: sh.visualDescription,
+          imagePrompt: bundle.imagePrompt,
+          styleSentence: style.styleSentence,
+          aspectRatio: snap.format,
+          durationSec: sh.durationSec,
+          ttsStylePrompt:
+            snap.productionMode === "voice-image" && sh.dialogue.trim()
+              ? bundle.ttsStylePrompt
+              : undefined,
+          expectedCharacterNames: relevantChars,
+          expectedCharacterTraits: pickExpectedCharacterTraits(baseBible, relevantChars),
+          dialogs: sh.dialogue.trim() ? [sh.dialogue] : undefined,
+          maxDialogWords: 10,
+        };
+      }),
+      priorReport: snap.criticReport,
+    });
+  };
+
   const buildCharacterSheetPrompt = (ch: SeriesCharacter) => {
-    const style = SERIES_STYLES.find((s) => s.id === state.styleId) ?? SERIES_STYLES[0];
-    return `Character reference sheet turnaround, front-facing full body and clear close-up face portrait side by side on a clean solid light-neutral plain background. Name: ${ch.name}. Age: ${ch.age}. Face: ${ch.face}. Hair: ${ch.hair}. Outfit: ${ch.outfit}. Signature colors: ${ch.signatureColors}. Style: ${style.styleSentence}. Strictly no text or labels.`;
+    const snap = stateRef.current;
+    const style = SERIES_STYLES.find((s) => s.id === snap.styleId) ?? SERIES_STYLES[0];
+    const baseBible = buildSeriesBibleFromState(snap);
+    return PromptEngineerAgent.buildBundle({
+      mode: "character-sheet",
+      subjectAndAction: `${ch.name}, age: ${ch.age}, face: ${ch.face}, hair: ${ch.hair}, outfit: ${ch.outfit}, signature colors: ${ch.signatureColors}`,
+      styleSentence: style.styleSentence,
+      aspectRatio: "16:9",
+      visualDirection: snap.visualDirection,
+      bible: baseBible,
+      projectLighting: baseBible.lighting,
+      focusCharacterNames: [ch.name],
+    }).imagePrompt;
   };
 
   const buildLocationSheetPrompt = (loc: SeriesLocation) => {
-    const style = SERIES_STYLES.find((s) => s.id === state.styleId) ?? SERIES_STYLES[0];
-    return `Environment establishing reference sheet, empty scene with no characters, clear architecture and props. Location: ${loc.name}. Visual details: ${loc.visualDescription}. Lighting: ${loc.lighting}. Style: ${style.styleSentence}. Strictly no text.`;
+    const snap = stateRef.current;
+    const style = SERIES_STYLES.find((s) => s.id === snap.styleId) ?? SERIES_STYLES[0];
+    const baseBible = buildSeriesBibleFromState(snap);
+    const activeLighting = loc.lighting || baseBible.lighting;
+    return PromptEngineerAgent.buildBundle({
+      mode: "location-sheet",
+      subjectAndAction: `Location ${loc.name}: ${loc.visualDescription}`,
+      styleSentence: style.styleSentence,
+      aspectRatio: snap.format,
+      visualDirection: snap.visualDirection,
+      bible: {
+        ...baseBible,
+        location: loc.name,
+        lighting: activeLighting,
+      },
+      projectLighting: activeLighting,
+      focusLocationName: loc.name,
+    }).imagePrompt;
   };
 
   const handleGenerateSingleCharacterSheet = async (charId: string) => {
     const ch = stateRef.current.characters.find((c) => c.id === charId);
     if (!ch || ch.locked) return;
     setBusyItemId(charId);
+    setRunError("");
     setState((p) => ({
       ...p,
       characters: p.characters.map((c) =>
@@ -646,6 +655,13 @@ ATURAN PERENCANAAN SHOT PER EPISODE:
         aspectRatio: "16:9",
       });
       const assetId = await saveAssetBlob(blob, "image");
+      await addToLibrary({
+        title: `${stateRef.current.title.trim() || "Series"} — Karakter: ${ch.name}`,
+        tool: "series",
+        kind: "image",
+        assetId,
+        aspectRatio: "16:9",
+      }).catch(() => {});
       setState((p) => ({
         ...p,
         characters: p.characters.map((c) =>
@@ -653,7 +669,13 @@ ATURAN PERENCANAAN SHOT PER EPISODE:
         ),
       }));
     } catch (err) {
-      const msg = err instanceof Error ? err.message : "Gagal membuat lembar karakter.";
+      const quotaHit = CostGuardAgent.isQuotaExhaustedError(err);
+      const msg = quotaHit
+        ? CostGuardAgent.friendlyQuotaStopMessage("image")
+        : err instanceof Error
+        ? err.message
+        : "Gagal membuat lembar karakter.";
+      if (quotaHit) setRunError(msg);
       setState((p) => ({
         ...p,
         characters: p.characters.map((c) =>
@@ -687,6 +709,7 @@ ATURAN PERENCANAAN SHOT PER EPISODE:
     const loc = stateRef.current.locations.find((l) => l.id === locId);
     if (!loc || loc.locked) return;
     setBusyItemId(locId);
+    setRunError("");
     setState((p) => ({
       ...p,
       locations: p.locations.map((l) =>
@@ -699,6 +722,13 @@ ATURAN PERENCANAAN SHOT PER EPISODE:
         aspectRatio: stateRef.current.format,
       });
       const assetId = await saveAssetBlob(blob, "image");
+      await addToLibrary({
+        title: `${stateRef.current.title.trim() || "Series"} — Lokasi: ${loc.name}`,
+        tool: "series",
+        kind: "image",
+        assetId,
+        aspectRatio: stateRef.current.format,
+      }).catch(() => {});
       setState((p) => ({
         ...p,
         locations: p.locations.map((l) =>
@@ -706,7 +736,13 @@ ATURAN PERENCANAAN SHOT PER EPISODE:
         ),
       }));
     } catch (err) {
-      const msg = err instanceof Error ? err.message : "Gagal membuat acuan lokasi.";
+      const quotaHit = CostGuardAgent.isQuotaExhaustedError(err);
+      const msg = quotaHit
+        ? CostGuardAgent.friendlyQuotaStopMessage("image")
+        : err instanceof Error
+        ? err.message
+        : "Gagal membuat acuan lokasi.";
+      if (quotaHit) setRunError(msg);
       setState((p) => ({
         ...p,
         locations: p.locations.map((l) =>
@@ -770,10 +806,19 @@ ATURAN PERENCANAAN SHOT PER EPISODE:
     const updateQ = (id: string, patch: Partial<QueueItemState>) => {
       setQueueItems((prev) => prev.map((it) => (it.id === id ? { ...it, ...patch } : it)));
     };
+    const cancelRemainingWaiting = (reason: string) => {
+      setQueueItems((prev) =>
+        prev.map((it) =>
+          it.status === "waiting" ? { ...it, status: "cancelled", error: reason } : it
+        )
+      );
+    };
+
+    let quotaHit = false;
 
     try {
       for (const ch of charsTodo) {
-        if (controller.signal.aborted) break;
+        if (controller.signal.aborted || quotaHit) break;
         updateQ(ch.id, { status: "running", attempt: 1 });
         try {
           const { blob } = await generateImage({
@@ -782,6 +827,13 @@ ATURAN PERENCANAAN SHOT PER EPISODE:
             signal: controller.signal,
           });
           const assetId = await saveAssetBlob(blob, "image");
+          await addToLibrary({
+            title: `${stateRef.current.title.trim() || "Series"} — Karakter: ${ch.name}`,
+            tool: "series",
+            kind: "image",
+            assetId,
+            aspectRatio: "16:9",
+          }).catch(() => {});
           setState((p) => ({
             ...p,
             characters: p.characters.map((c) =>
@@ -792,6 +844,20 @@ ATURAN PERENCANAAN SHOT PER EPISODE:
         } catch (err) {
           if (err instanceof DOMException && err.name === "AbortError") {
             updateQ(ch.id, { status: "cancelled" });
+            break;
+          }
+          if (CostGuardAgent.isQuotaExhaustedError(err)) {
+            const quotaMsg = CostGuardAgent.friendlyQuotaStopMessage("image");
+            quotaHit = true;
+            updateQ(ch.id, { status: "error", error: quotaMsg });
+            cancelRemainingWaiting("Dihentikan otomatis: kuota gambar habis.");
+            setRunError(quotaMsg);
+            setState((p) => ({
+              ...p,
+              characters: p.characters.map((c) =>
+                c.id === ch.id ? { ...c, lastError: quotaMsg } : c
+              ),
+            }));
             break;
           }
           const msg = err instanceof Error ? err.message : "Gagal membuat lembar.";
@@ -806,7 +872,7 @@ ATURAN PERENCANAAN SHOT PER EPISODE:
       }
 
       for (const loc of locsTodo) {
-        if (controller.signal.aborted) break;
+        if (controller.signal.aborted || quotaHit) break;
         updateQ(loc.id, { status: "running", attempt: 1 });
         try {
           const { blob } = await generateImage({
@@ -815,6 +881,13 @@ ATURAN PERENCANAAN SHOT PER EPISODE:
             signal: controller.signal,
           });
           const assetId = await saveAssetBlob(blob, "image");
+          await addToLibrary({
+            title: `${stateRef.current.title.trim() || "Series"} — Lokasi: ${loc.name}`,
+            tool: "series",
+            kind: "image",
+            assetId,
+            aspectRatio: stateRef.current.format,
+          }).catch(() => {});
           setState((p) => ({
             ...p,
             locations: p.locations.map((l) =>
@@ -825,6 +898,20 @@ ATURAN PERENCANAAN SHOT PER EPISODE:
         } catch (err) {
           if (err instanceof DOMException && err.name === "AbortError") {
             updateQ(loc.id, { status: "cancelled" });
+            break;
+          }
+          if (CostGuardAgent.isQuotaExhaustedError(err)) {
+            const quotaMsg = CostGuardAgent.friendlyQuotaStopMessage("image");
+            quotaHit = true;
+            updateQ(loc.id, { status: "error", error: quotaMsg });
+            cancelRemainingWaiting("Dihentikan otomatis: kuota gambar habis.");
+            setRunError(quotaMsg);
+            setState((p) => ({
+              ...p,
+              locations: p.locations.map((l) =>
+                l.id === loc.id ? { ...l, lastError: quotaMsg } : l
+              ),
+            }));
             break;
           }
           const msg = err instanceof Error ? err.message : "Gagal membuat acuan lokasi.";
@@ -925,6 +1012,20 @@ ATURAN PERENCANAAN SHOT PER EPISODE:
     );
 
     const vidId = await saveAssetBlob(out.blob, "video");
+    let autoSavedAssetId: string | undefined;
+    try {
+      await addToLibrary({
+        title: `${stateRef.current.title || "Series"} — ${ep.title}`,
+        tool: "series",
+        kind: "video",
+        assetId: vidId,
+        durationSec: out.durationSec,
+        aspectRatio: stateRef.current.format,
+      });
+      autoSavedAssetId = vidId;
+    } catch {
+      // Auto-save error must not discard rendered video
+    }
     setEpisodeVideoBlobs((prev) => ({ ...prev, [episodeId]: out.blob }));
     setEpisodeTabInterrupted((prev) => ({
       ...prev,
@@ -939,10 +1040,44 @@ ATURAN PERENCANAAN SHOT PER EPISODE:
               finalVideoAssetId: vidId,
               finalVideoExt: out.extension,
               finalVideoDurationSec: out.durationSec,
+              savedVideoAssetId: autoSavedAssetId ?? e.savedVideoAssetId,
             }
           : e
       ),
     }));
+  };
+
+  const handleAssembleEpisodeOnly = async (episodeId: string) => {
+    const ep = stateRef.current.episodes.find((e) => e.id === episodeId);
+    if (!ep) return;
+    const readyCount = ep.shots.filter((sh) =>
+      stateRef.current.productionMode === "video"
+        ? Boolean(sh.aiVideoAssetId)
+        : Boolean(sh.startImageAssetId)
+    ).length;
+
+    if (readyCount === 0) {
+      setRunError(
+        stateRef.current.productionMode === "video"
+          ? "Belum ada klip video AI shot yang selesai. Buat video shot terlebih dahulu sebelum merakit episode."
+          : "Belum ada gambar shot yang dibuat. Buat gambar shot terlebih dahulu sebelum merakit episode."
+      );
+      return;
+    }
+
+    setRunError("");
+    const controller = new AbortController();
+    abortRef.current = controller;
+    setIsRunning(true);
+    try {
+      await assembleEpisode(episodeId, controller.signal);
+    } catch (err) {
+      if (!(err instanceof DOMException && err.name === "AbortError")) {
+        setRunError(err instanceof Error ? err.message : "Gagal merakit video episode.");
+      }
+    } finally {
+      setIsRunning(false);
+    }
   };
 
   // Produce a single shot (image + TTS/AI Video). Respects locked character/location sheets!
@@ -954,6 +1089,11 @@ ATURAN PERENCANAAN SHOT PER EPISODE:
   ): Promise<{ imageAssetId: string }> => {
     const snap = stateRef.current;
     const style = SERIES_STYLES.find((s) => s.id === snap.styleId) ?? SERIES_STYLES[0];
+    const epObj = snap.episodes.find((e) => e.id === episodeId);
+    const epTitle = epObj?.title || "Episode";
+    const shotIdx = epObj ? epObj.shots.findIndex((s) => s.id === shot.id) : -1;
+    const shotLabel = shotIdx >= 0 ? `Shot ${shotIdx + 1}` : shot.sceneTitle || "Shot";
+    const projectTitle = snap.title.trim() || "Series";
     const refs: ReferenceImageInput[] = [];
 
     // 1. Add matching character sheets (always prioritize locked sheets!)
@@ -999,25 +1139,24 @@ ATURAN PERENCANAAN SHOT PER EPISODE:
       }
     }
 
+    const bundle = buildShotPromptBundle(shot, snap, { forceRebuild: true });
+
     let imgAssetId = shot.startImageAssetId;
     if (!imgAssetId) {
-      const charDescriptions = relevantChars
-        .map((c) => `${c.name}: ${c.face}, ${c.hair}, ${c.outfit}`)
-        .join("; ");
-
-      const imgPrompt = `${shot.cameraAngle}. ${shot.visualDescription}. Scene: ${shot.sceneTitle}. Location: ${
-        matchedLoc ? `${matchedLoc.name}, ${matchedLoc.lighting}` : shot.locationName
-      }. ${charDescriptions ? `Characters: ${charDescriptions}.` : ""} Style: ${
-        style.styleSentence
-      }. Maintain strict character appearance and outfit consistency with reference images. No speech bubbles or text.`;
-
       const { blob } = await generateImage({
-        prompt: imgPrompt,
+        prompt: bundle.imagePrompt,
         aspectRatio: snap.format,
-        referenceImages: refs.slice(0, 4),
+        referenceImages: refs.slice(0, 10),
         signal,
       });
       imgAssetId = await saveAssetBlob(blob, "image");
+      await addToLibrary({
+        title: `${projectTitle} — ${epTitle} · ${shotLabel}`,
+        tool: "series",
+        kind: "image",
+        assetId: imgAssetId,
+        aspectRatio: snap.format,
+      }).catch(() => {});
       setState((p) => ({
         ...p,
         episodes: p.episodes.map((e) =>
@@ -1034,22 +1173,16 @@ ATURAN PERENCANAAN SHOT PER EPISODE:
     }
 
     if (snap.productionMode === "video") {
+      if (!AI_VIDEO_ENABLED) {
+        throw new Error(AI_VIDEO_DISABLED_MESSAGE);
+      }
       if (!shot.aiVideoAssetId) {
         const startAsset = await getAsset(imgAssetId);
         if (!startAsset?.blob) throw new Error("Gambar awal shot tidak ditemukan.");
-        const speakerChar = snap.characters.find(
-          (c) => c.name.toLowerCase() === shot.speaker.toLowerCase()
-        );
-        const speechPart = shot.dialogue.trim()
-          ? `${shot.speaker || "Character"} speaks in ${snap.language}: "${shot.dialogue.trim()}"${
-              speakerChar?.voiceTraits ? ` with ${speakerChar.voiceTraits} tone` : ""
-            }.`
-          : "Subtle natural movement, silent atmospheric beat.";
-        const videoPrompt = `${shot.cameraAngle}. ${shot.visualDescription}. ${speechPart} Consistent character and lighting.`;
 
         const callVideoOnce = () =>
           generateVideoFromImage({
-            prompt: videoPrompt,
+            prompt: bundle.videoPrompt,
             imageBlob: startAsset.blob,
             aspectRatio: snap.format,
             durationSeconds: Math.min(8, Math.max(4, Math.round(shot.durationSec || 5))),
@@ -1080,6 +1213,14 @@ ATURAN PERENCANAAN SHOT PER EPISODE:
         }
         const { blob } = videoResult;
         const vidAssetId = await saveAssetBlob(blob, "video");
+        await addToLibrary({
+          title: `${projectTitle} — ${epTitle} · Video ${shotLabel}`,
+          tool: "series",
+          kind: "video",
+          assetId: vidAssetId,
+          durationSec: Math.min(8, Math.max(4, Math.round(shot.durationSec || 5))),
+          aspectRatio: snap.format,
+        }).catch(() => {});
         setState((p) => ({
           ...p,
           episodes: p.episodes.map((e) =>
@@ -1106,10 +1247,19 @@ ATURAN PERENCANAAN SHOT PER EPISODE:
         const { wavBlob, durationSec } = await generateTts({
           text: shot.dialogue.trim(),
           voiceName: voiceId,
-          stylePrompt: speakerChar?.voiceTraits || undefined,
+          stylePrompt: bundle.ttsStylePrompt,
           signal,
         });
         const audioId = await saveAssetBlob(wavBlob, "audio");
+        await addToLibrary({
+          title: `${projectTitle} — ${epTitle} · Suara ${shotLabel}${
+            shot.speaker ? ` (${shot.speaker})` : ""
+          }`,
+          tool: "series",
+          kind: "audio",
+          assetId: audioId,
+          durationSec,
+        }).catch(() => {});
         const newDur = Number((durationSec + 0.45).toFixed(2));
         setState((p) => ({
           ...p,
@@ -1218,10 +1368,19 @@ ATURAN PERENCANAAN SHOT PER EPISODE:
       const updateQ = (id: string, patch: Partial<QueueItemState>) => {
         setQueueItems((prev) => prev.map((it) => (it.id === id ? { ...it, ...patch } : it)));
       };
+      const cancelRemainingWaiting = (reason: string) => {
+        setQueueItems((prev) =>
+          prev.map((it) =>
+            it.status === "waiting" ? { ...it, status: "cancelled", error: reason } : it
+          )
+        );
+      };
+
+      let quotaHit = false;
 
       // 1. Missing unlocked sheets first
       for (const ch of missingChars) {
-        if (controller.signal.aborted) break;
+        if (controller.signal.aborted || quotaHit) break;
         const qId = `sheet_${ch.id}`;
         updateQ(qId, { status: "running", attempt: 1 });
         try {
@@ -1231,6 +1390,13 @@ ATURAN PERENCANAAN SHOT PER EPISODE:
             signal: controller.signal,
           });
           const assetId = await saveAssetBlob(blob, "image");
+          await addToLibrary({
+            title: `${stateRef.current.title.trim() || "Series"} — Karakter: ${ch.name}`,
+            tool: "series",
+            kind: "image",
+            assetId,
+            aspectRatio: "16:9",
+          }).catch(() => {});
           setState((p) => ({
             ...p,
             characters: p.characters.map((c) =>
@@ -1243,6 +1409,14 @@ ATURAN PERENCANAAN SHOT PER EPISODE:
             updateQ(qId, { status: "cancelled" });
             break;
           }
+          if (CostGuardAgent.isQuotaExhaustedError(err)) {
+            const quotaMsg = CostGuardAgent.friendlyQuotaStopMessage("image");
+            quotaHit = true;
+            updateQ(qId, { status: "error", error: quotaMsg });
+            cancelRemainingWaiting("Dihentikan otomatis: kuota gambar habis.");
+            setRunError(quotaMsg);
+            break;
+          }
           updateQ(qId, {
             status: "error",
             error: err instanceof Error ? err.message : "Gagal membuat lembar.",
@@ -1251,7 +1425,7 @@ ATURAN PERENCANAAN SHOT PER EPISODE:
       }
 
       for (const loc of missingLocs) {
-        if (controller.signal.aborted) break;
+        if (controller.signal.aborted || quotaHit) break;
         const qId = `loc_${loc.id}`;
         updateQ(qId, { status: "running", attempt: 1 });
         try {
@@ -1261,6 +1435,13 @@ ATURAN PERENCANAAN SHOT PER EPISODE:
             signal: controller.signal,
           });
           const assetId = await saveAssetBlob(blob, "image");
+          await addToLibrary({
+            title: `${stateRef.current.title.trim() || "Series"} — Lokasi: ${loc.name}`,
+            tool: "series",
+            kind: "image",
+            assetId,
+            aspectRatio: stateRef.current.format,
+          }).catch(() => {});
           setState((p) => ({
             ...p,
             locations: p.locations.map((l) =>
@@ -1271,6 +1452,14 @@ ATURAN PERENCANAAN SHOT PER EPISODE:
         } catch (err) {
           if (err instanceof DOMException && err.name === "AbortError") {
             updateQ(qId, { status: "cancelled" });
+            break;
+          }
+          if (CostGuardAgent.isQuotaExhaustedError(err)) {
+            const quotaMsg = CostGuardAgent.friendlyQuotaStopMessage("image");
+            quotaHit = true;
+            updateQ(qId, { status: "error", error: quotaMsg });
+            cancelRemainingWaiting("Dihentikan otomatis: kuota gambar habis.");
+            setRunError(quotaMsg);
             break;
           }
           updateQ(qId, {
@@ -1286,7 +1475,7 @@ ATURAN PERENCANAAN SHOT PER EPISODE:
 
       const latestEp = stateRef.current.episodes.find((e) => e.id === episodeId);
       for (const sh of latestEp?.shots ?? []) {
-        if (controller.signal.aborted) break;
+        if (controller.signal.aborted || quotaHit) break;
         if (sh.sceneTitle !== lastSceneTitle) {
           lastSceneTitle = sh.sceneTitle;
           prevSceneImageId = undefined;
@@ -1311,6 +1500,36 @@ ATURAN PERENCANAAN SHOT PER EPISODE:
         } catch (err) {
           if (err instanceof DOMException && err.name === "AbortError") {
             updateQ(sh.id, { status: "cancelled" });
+            break;
+          }
+          if (CostGuardAgent.isQuotaExhaustedError(err)) {
+            const modality = stateRef.current.productionMode === "video" && sh.startImageAssetId
+              ? "video"
+              : "image";
+            const quotaMsg = CostGuardAgent.friendlyQuotaStopMessage(modality);
+            quotaHit = true;
+            updateQ(sh.id, { status: "error", error: quotaMsg });
+            cancelRemainingWaiting(
+              modality === "video"
+                ? "Dihentikan otomatis: kuota video AI habis."
+                : "Dihentikan otomatis: kuota gambar habis."
+            );
+            setRunError(quotaMsg);
+            setState((p) => ({
+              ...p,
+              episodes: p.episodes.map((e) =>
+                e.id === episodeId
+                  ? {
+                      ...e,
+                      shots: e.shots.map((item) =>
+                        item.id === sh.id
+                          ? { ...item, status: "error", errorMessage: quotaMsg }
+                          : item
+                      ),
+                    }
+                  : e
+              ),
+            }));
             break;
           }
           const isBlocked = err instanceof AiApiError && err.code === "CONTENT_BLOCKED";
@@ -1343,7 +1562,7 @@ ATURAN PERENCANAAN SHOT PER EPISODE:
         }
       }
 
-      if (!controller.signal.aborted && forceAssemble) {
+      if (!controller.signal.aborted && !quotaHit && forceAssemble) {
         await assembleEpisode(episodeId, controller.signal);
       }
     } catch (err) {
@@ -1361,12 +1580,21 @@ ATURAN PERENCANAAN SHOT PER EPISODE:
     if (!ep || idx < 0) return;
 
     const shot = ep.shots[idx];
+    const shotCritic = evaluateSeriesCritic([shot], stateRef.current);
+    if (!shotCritic.passed) {
+      setRunError(
+        `Ditolak Kritikus: ${shotCritic.issues[0] || shotCritic.summary}`
+      );
+      return;
+    }
+
     const prevSameScene =
       idx > 0 && ep.shots[idx - 1].sceneTitle === shot.sceneTitle
         ? ep.shots[idx - 1].startImageAssetId
         : undefined;
 
     setBusyItemId(shotId);
+    setRunError("");
     // Reset only this shot's generated assets so locked character/location sheets stay untouched!
     setState((p) => ({
       ...p,
@@ -1406,7 +1634,13 @@ ATURAN PERENCANAAN SHOT PER EPISODE:
       );
     } catch (err) {
       const isBlocked = err instanceof AiApiError && err.code === "CONTENT_BLOCKED";
-      const msg = err instanceof Error ? err.message : "Gagal membuat ulang shot.";
+      const quotaHit = CostGuardAgent.isQuotaExhaustedError(err);
+      const msg = quotaHit
+        ? CostGuardAgent.friendlyQuotaStopMessage("image")
+        : err instanceof Error
+        ? err.message
+        : "Gagal membuat ulang shot.";
+      if (quotaHit) setRunError(msg);
       setState((p) => ({
         ...p,
         episodes: p.episodes.map((e) =>
@@ -1445,7 +1679,7 @@ ATURAN PERENCANAAN SHOT PER EPISODE:
         ? ep.shots.filter((s) => !s.aiVideoAssetId).length
         : 0;
 
-    return estimateSeriesEpisodeCost({
+    const base = estimateSeriesEpisodeCost({
       missingSheets: missingChars,
       missingLocations: missingLocs,
       missingShotImages,
@@ -1453,9 +1687,38 @@ ATURAN PERENCANAAN SHOT PER EPISODE:
       missingVideos,
       productionMode: state.productionMode,
     });
+    const totalImages = missingChars + missingLocs + missingShotImages;
+    if (imageProviderStatus.isDeepInfra && totalImages > 0) {
+      return {
+        ...base,
+        label: `${base.label} ${imageProviderStatus.costSuffix(totalImages)}`,
+      };
+    }
+    return base;
   };
 
   const requestEpisodeProduction = async (ep: SeriesEpisode) => {
+    if (!AI_VIDEO_ENABLED && stateRef.current.productionMode === "video") {
+      setRunError(AI_VIDEO_DISABLED_MESSAGE);
+      return;
+    }
+    const { missingChars, missingLocs } = countSheetsMissing();
+    const missingShotImages = ep.shots.filter((s) => !s.startImageAssetId).length;
+    if (
+      missingChars + missingLocs + missingShotImages > 0 &&
+      imageProviderStatus.missingDeepInfraKey
+    ) {
+      setRunError(DEEPINFRA_MISSING_KEY_MESSAGE);
+      return;
+    }
+    const criticCheck = evaluateSeriesCritic(ep.shots, stateRef.current);
+    if (!criticCheck.passed) {
+      setRunError(
+        `Ditolak Kritikus: ${criticCheck.issues[0] || criticCheck.summary}`
+      );
+      return;
+    }
+    setRunError("");
     const est = getEpisodeEstimate(ep);
     const limitCheck = await checkSessionCostLimit(est.score);
     if (est.requiresConfirmation || limitCheck.exceeded) {
@@ -1490,15 +1753,24 @@ ATURAN PERENCANAAN SHOT PER EPISODE:
   };
 
   const activeEpisode = state.episodes.find((e) => e.id === activeSubTab);
+  const liveSeriesCritic =
+    state.step === 2
+      ? evaluateSeriesCritic(
+          activeEpisode ? activeEpisode.shots : state.episodes[0]?.shots ?? [],
+          state
+        )
+      : state.criticReport;
 
   return (
     <div className="max-w-6xl mx-auto space-y-6 pb-12">
       <StepHeader
         title="Series from a script"
         subtitle="Ubah naskah cerita menjadi beberapa episode dengan lembar karakter & lokasi terkunci agar konsisten di seluruh seri."
+        onBack={onBackToHub}
+        backLabel="← Story Studio"
         steps={[
-          { number: 1, label: "Naskah" },
-          { number: 2, label: "Episode" },
+          { number: 1, label: "Script" },
+          { number: 2, label: "Episodes" },
         ]}
         currentStep={state.step}
         maxReachableStep={state.episodes.length > 0 ? 2 : 1}
@@ -1511,28 +1783,24 @@ ATURAN PERENCANAAN SHOT PER EPISODE:
             <label className="text-sm font-medium text-zinc-200">
               Naskah Serial
             </label>
-            <div className="flex flex-wrap items-center gap-2">
-              <label className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-medium bg-white/6 text-zinc-200 border border-white/10 hover:bg-white/10 cursor-pointer transition-colors whitespace-nowrap shrink-0">
-                <Upload className="w-3.5 h-3.5" />
-                <span>Unggah (.txt / .md / .docx)</span>
-                <input
-                  type="file"
-                  accept=".txt,.md,.docx,text/plain,text/markdown,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
-                  className="hidden"
-                  onChange={handleUploadScript}
-                />
-              </label>
+            <div className="flex flex-wrap items-start gap-2">
+              <ScriptUploadButton
+                key={`series-upload-${uploadResetKey}`}
+                onExtracted={(txt) => {
+                  setUploadError("");
+                  setState((p) => ({ ...p, scriptText: txt }));
+                }}
+                onError={setUploadError}
+              />
 
-              {state.episodes.length > 0 && (
-                <button
-                  type="button"
-                  onClick={handleResetProject}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium text-zinc-400 hover:text-zinc-200 hover:bg-white/6"
-                >
-                  <RotateCcw className="w-3.5 h-3.5" />
-                  <span>Proyek baru</span>
-                </button>
-              )}
+              <button
+                type="button"
+                onClick={handleResetProject}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium text-zinc-300 bg-white/4 border border-white/8 hover:text-white hover:bg-white/8 transition-colors whitespace-nowrap shrink-0"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                <span>Proyek baru</span>
+              </button>
             </div>
           </div>
 
@@ -1546,7 +1814,7 @@ ATURAN PERENCANAAN SHOT PER EPISODE:
             rows={10}
             value={state.scriptText}
             onChange={(e) => setState((p) => ({ ...p, scriptText: e.target.value }))}
-            placeholder="Tempel naskah di sini, atau unggah berkas (.txt / .md / .docx)..."
+            placeholder="Tempel naskah di sini, atau klik Upload a script..."
             className="w-full rounded-xl bg-[#090B0F] border border-white/10 px-4 py-3 text-sm text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-blue-500 leading-relaxed"
           />
 
@@ -1603,16 +1871,30 @@ ATURAN PERENCANAAN SHOT PER EPISODE:
                 </button>
                 <button
                   type="button"
-                  onClick={() => setState((p) => ({ ...p, productionMode: "video" }))}
-                  className={`px-3 py-2 rounded-lg text-xs font-medium border text-left transition-colors ${
-                    state.productionMode === "video"
+                  disabled={!AI_VIDEO_ENABLED}
+                  title={!AI_VIDEO_ENABLED ? AI_VIDEO_DISABLED_MESSAGE : undefined}
+                  onClick={() => {
+                    if (!AI_VIDEO_ENABLED) return;
+                    setState((p) => ({ ...p, productionMode: "video" }));
+                  }}
+                  className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-medium border text-left transition-colors ${
+                    !AI_VIDEO_ENABLED
+                      ? "bg-[#090B0F] border-white/8 text-zinc-500 opacity-60 cursor-not-allowed"
+                      : state.productionMode === "video"
                       ? "bg-blue-600/20 border-blue-500/60 text-blue-300"
                       : "bg-[#090B0F] border-white/8 text-zinc-300 hover:border-white/18"
                   }`}
                 >
-                  Video AI (klip berdialog)
+                  {!AI_VIDEO_ENABLED && <Lock className="w-3.5 h-3.5 text-amber-400 shrink-0" />}
+                  <span>Video AI (klip animasi AI)</span>
                 </button>
               </div>
+              {!AI_VIDEO_ENABLED && (
+                <p className="mt-1.5 text-[11px] text-amber-200/90 flex items-center gap-1.5">
+                  <Lock className="w-3 h-3 text-amber-400 shrink-0" />
+                  <span>{AI_VIDEO_DISABLED_MESSAGE}</span>
+                </p>
+              )}
             </div>
           </div>
 
@@ -1627,26 +1909,41 @@ ATURAN PERENCANAAN SHOT PER EPISODE:
               ) : (
                 <ChevronDown className="w-4 h-4 text-zinc-400" />
               )}
-              <span>Lainnya (Bahasa dialog, Kualitas Video AI)</span>
+              <span>Lainnya (Language, Visual direction & Kualitas Video AI)</span>
             </button>
 
             {moreOpen && (
               <div className="mt-4 grid grid-cols-1 md:grid-cols-2 gap-4">
                 <div>
                   <label className="block text-xs font-medium text-zinc-400 mb-1.5">
-                    Bahasa dialog
+                    Language / Bahasa dialog
                   </label>
                   <select
-                    value={state.language}
+                    value={normalizeLanguageOption(state.language)}
                     onChange={(e) => setState((p) => ({ ...p, language: e.target.value }))}
                     className="w-full rounded-lg bg-[#090B0F] border border-white/10 px-3 py-2 text-sm text-zinc-100"
                   >
-                    {LANGUAGES.map((l) => (
+                    {SUPPORTED_LANGUAGES.map((l) => (
                       <option key={l} value={l}>
                         {l}
                       </option>
                     ))}
                   </select>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-zinc-400 mb-1.5">
+                    Visual direction (opsional)
+                  </label>
+                  <input
+                    type="text"
+                    value={state.visualDirection ?? ""}
+                    onChange={(e) =>
+                      setState((p) => ({ ...p, visualDirection: e.target.value }))
+                    }
+                    placeholder="cahaya sore hangat, palet teal lembut"
+                    className="w-full rounded-lg bg-[#090B0F] border border-white/10 px-3 py-2 text-sm text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-blue-500"
+                  />
                 </div>
 
                 {state.productionMode === "video" && (
@@ -1669,6 +1966,20 @@ ATURAN PERENCANAAN SHOT PER EPISODE:
                     </select>
                   </div>
                 )}
+
+                <label className="md:col-span-2 inline-flex items-center gap-2 text-xs text-zinc-300 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={state.useSharedBible ?? true}
+                    onChange={(e) =>
+                      setState((p) => ({ ...p, useSharedBible: e.target.checked }))
+                    }
+                    className="accent-blue-500 rounded"
+                  />
+                  <span>
+                    Ikuti Buku Karakter &amp; Lokasi Bersama (jika sudah dibuat di tab lain)
+                  </span>
+                </label>
               </div>
             )}
 
@@ -1676,7 +1987,7 @@ ATURAN PERENCANAAN SHOT PER EPISODE:
               <div className="mt-3 rounded-xl bg-amber-500/10 border border-amber-500/25 px-4 py-2.5 flex items-start gap-2.5 text-xs text-amber-200">
                 <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
                 <span>
-                  Catatan biaya: Mode <strong>Video AI</strong> memanggil model generasi video untuk setiap shot dan jauh lebih mahal daripada mode Gambar bersuara, serta membutuhkan akses model video pada akun Anda.
+                  Catatan biaya & kemampuan: Mode <strong>Video AI</strong> menghasilkan klip video animasi AI dari frame awal dan arahan adegan (tanpa lip-sync mulut presisi kata per kata). Mode ini jauh lebih mahal daripada mode Gambar bersuara dan membutuhkan akses model video pada akun Anda.
                 </span>
               </div>
             )}
@@ -1692,14 +2003,16 @@ ATURAN PERENCANAAN SHOT PER EPISODE:
             <div className="rounded-xl bg-rose-500/10 border border-rose-500/25 px-4 py-3 space-y-2">
               <div className="flex items-center justify-between gap-3">
                 <p className="text-sm text-rose-300">{analyzeError}</p>
-                <button
-                  type="button"
-                  disabled={analyzing}
-                  onClick={handleAnalyzeScript}
-                  className="px-3 py-1 rounded-lg text-xs font-medium bg-rose-500/20 text-rose-200 hover:bg-rose-500/30 disabled:opacity-50 whitespace-nowrap shrink-0"
-                >
-                  {analyzing ? "Mencoba..." : "Coba lagi"}
-                </button>
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    disabled={analyzing}
+                    onClick={handleAnalyzeScript}
+                    className="px-3 py-1 rounded-lg text-xs font-medium bg-rose-500/20 text-rose-200 hover:bg-rose-500/30 disabled:opacity-50 whitespace-nowrap shrink-0"
+                  >
+                    {analyzing ? "Mencoba..." : "Coba lagi"}
+                  </button>
+                </div>
               </div>
               {analyzeErrorDetail && (
                 <details className="text-xs text-rose-200/80">
@@ -1757,24 +2070,45 @@ ATURAN PERENCANAAN SHOT PER EPISODE:
               <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
+                  onClick={handleResetProject}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-medium text-zinc-300 bg-white/6 hover:text-white hover:bg-white/10 whitespace-nowrap shrink-0"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  <span>Proyek baru</span>
+                </button>
+                <button
+                  type="button"
                   onClick={() => setState((p) => ({ ...p, step: 1 }))}
                   className="px-3.5 py-2 rounded-lg text-xs font-medium bg-white/6 text-zinc-200 hover:bg-white/10 whitespace-nowrap shrink-0"
                 >
                   Kembali ke naskah
                 </button>
-                <select
-                  value={state.productionMode}
-                  onChange={(e) =>
-                    setState((p) => ({
-                      ...p,
-                      productionMode: e.target.value as ProductionMode,
-                    }))
-                  }
-                  className="rounded-lg bg-[#090B0F] border border-white/10 px-3 py-2 text-xs font-medium text-zinc-200"
-                >
-                  <option value="voice-image">Mode: Gambar bersuara (hemat)</option>
-                  <option value="video">Mode: Video AI</option>
-                </select>
+                <div className="flex flex-col gap-1">
+                  <select
+                    value={state.productionMode}
+                    onChange={(e) => {
+                      const next = e.target.value as ProductionMode;
+                      if (next === "video" && !AI_VIDEO_ENABLED) return;
+                      setState((p) => ({
+                        ...p,
+                        productionMode: next,
+                      }));
+                    }}
+                    className="rounded-lg bg-[#090B0F] border border-white/10 px-3 py-2 text-xs font-medium text-zinc-200"
+                  >
+                    <option value="voice-image">Mode: Gambar bersuara (hemat)</option>
+                    <option value="video" disabled={!AI_VIDEO_ENABLED}>
+                      {!AI_VIDEO_ENABLED
+                        ? "Mode: Video AI (nonaktif)"
+                        : "Mode: Video AI"}
+                    </option>
+                  </select>
+                  {!AI_VIDEO_ENABLED && (
+                    <span className="text-[10px] text-amber-200/90">
+                      {AI_VIDEO_DISABLED_MESSAGE}
+                    </span>
+                  )}
+                </div>
               </div>
             </div>
 
@@ -1813,6 +2147,57 @@ ATURAN PERENCANAAN SHOT PER EPISODE:
               {fallbackModelNotice}
             </div>
           )}
+
+          {(() => {
+            const bible = buildSeriesBibleFromState(state);
+            void sharedBibleRev;
+            const sharedBible = loadSharedStoryBible();
+            const targetShots = activeEpisode
+              ? activeEpisode.shots
+              : state.episodes[0]?.shots ?? [];
+            const activeCritic =
+              liveSeriesCritic ?? evaluateSeriesCritic(targetShots, state);
+            const { missingChars, missingLocs } = countSheetsMissing();
+            const epRef = activeEpisode ?? state.episodes[0];
+            const missingShotImages = epRef
+              ? epRef.shots.filter((s) => !s.startImageAssetId).length
+              : 0;
+            const missingVoices =
+              epRef && state.productionMode === "voice-image"
+                ? epRef.shots.filter((s) => s.dialogue.trim() && !s.audioAssetId).length
+                : 0;
+            const missingVideos =
+              epRef && state.productionMode === "video"
+                ? epRef.shots.filter((s) => !s.aiVideoAssetId).length
+                : 0;
+            const costSummary = CostGuardAgent.summarizePlanCost({
+              images: missingChars + missingLocs + missingShotImages,
+              tts: missingVoices,
+              videos: missingVideos,
+            });
+            return (
+              <AgentPlanSummaryCard
+                toolLabel="Series"
+                bible={bible}
+                sharedBible={sharedBible}
+                projectLighting={bible.lighting}
+                criticReport={activeCritic}
+                preGenCheck={{
+                  passed: activeCritic.passed,
+                  warnings: activeCritic.issues,
+                  checkedItems: targetShots.length,
+                }}
+                costSummary={costSummary}
+                sharedSyncedNotice={sharedSyncedNotice}
+                onSyncSharedBible={() => {
+                  saveSharedStoryBible(bible);
+                  setSharedBibleRev((r) => r + 1);
+                  setSharedSyncedNotice("Tersimpan ke Buku Bersama");
+                  setTimeout(() => setSharedSyncedNotice(""), 2500);
+                }}
+              />
+            );
+          })()}
 
           {queueItems.length > 0 && (
             <ProgressList
@@ -1859,9 +2244,13 @@ ATURAN PERENCANAAN SHOT PER EPISODE:
             </div>
           )}
 
+          <DeepInfraMissingKeyNotice
+            missingKey={imageProviderStatus.missingDeepInfraKey}
+          />
+
           {runError && (
-            <div className="rounded-xl bg-rose-500/10 border border-rose-500/25 px-4 py-3 text-sm text-rose-300">
-              {runError}
+            <div className="rounded-xl bg-rose-500/10 border border-rose-500/25 px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-sm text-rose-300">
+              <span>{runError}</span>
             </div>
           )}
 
@@ -1880,14 +2269,37 @@ ATURAN PERENCANAAN SHOT PER EPISODE:
 
                 <button
                   type="button"
-                  disabled={isRunning}
-                  onClick={requestSheetsBatch}
-                  className="inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-semibold bg-blue-600 text-white hover:bg-blue-500 disabled:opacity-50 whitespace-nowrap shrink-0"
+                  disabled={
+                    isRunning ||
+                    (countSheetsMissing().missingChars + countSheetsMissing().missingLocs > 0 &&
+                      imageProviderStatus.missingDeepInfraKey)
+                  }
+                  title={
+                    imageProviderStatus.missingDeepInfraKey
+                      ? DEEPINFRA_MISSING_KEY_MESSAGE
+                      : undefined
+                  }
+                  onClick={() => {
+                    if (imageProviderStatus.missingDeepInfraKey) {
+                      setRunError(DEEPINFRA_MISSING_KEY_MESSAGE);
+                      return;
+                    }
+                    requestSheetsBatch();
+                  }}
+                  className="inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-semibold bg-blue-600 text-white hover:bg-blue-500 disabled:opacity-50 disabled:cursor-not-allowed whitespace-nowrap shrink-0"
                 >
                   <Sparkles className="w-3.5 h-3.5" />
                   <span>
-                    Buat lembar yang belum dikunci (
-                    {countSheetsMissing().missingChars + countSheetsMissing().missingLocs} gambar)
+                    {(() => {
+                      const { missingChars, missingLocs } = countSheetsMissing();
+                      const missingCount = missingChars + missingLocs;
+                      const sheetScore = calculateCostScore({ image: missingCount });
+                      const diSuffix =
+                        missingCount > 0 && imageProviderStatus.isDeepInfra
+                          ? ` ${imageProviderStatus.costSuffix(missingCount)}`
+                          : "";
+                      return `Buat lembar yang belum dikunci (${missingCount} gambar · skor biaya ${formatCostScore(sheetScore)})${diSuffix}`;
+                    })()}
                   </span>
                 </button>
               </div>
@@ -1943,7 +2355,7 @@ ATURAN PERENCANAAN SHOT PER EPISODE:
                               type="button"
                               disabled={busyItemId === ch.id || isRunning}
                               onClick={() => handleGenerateSingleCharacterSheet(ch.id)}
-                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium bg-blue-600/20 text-blue-300 hover:bg-blue-600/30 disabled:opacity-50"
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium bg-blue-600/20 text-blue-300 hover:bg-blue-600/30 disabled:opacity-50 disabled:cursor-not-allowed"
                             >
                               <RefreshCw
                                 className={`w-3 h-3 ${busyItemId === ch.id ? "animate-spin" : ""}`}
@@ -2153,7 +2565,7 @@ ATURAN PERENCANAAN SHOT PER EPISODE:
                                 type="button"
                                 disabled={busyItemId === loc.id || isRunning}
                                 onClick={() => handleGenerateSingleLocationSheet(loc.id)}
-                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium bg-blue-600/20 text-blue-300 hover:bg-blue-600/30 disabled:opacity-50"
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium bg-blue-600/20 text-blue-300 hover:bg-blue-600/30 disabled:opacity-50 disabled:cursor-not-allowed"
                               >
                                 <ImageIcon className="w-3 h-3" />
                                 <span>{loc.sheetAssetId ? "Buat ulang" : "Buat acuan"}</span>
@@ -2261,35 +2673,80 @@ ATURAN PERENCANAAN SHOT PER EPISODE:
                     />
                   </div>
 
-                  <div className="flex flex-wrap items-center gap-2">
-                    <button
-                      type="button"
-                      disabled={isRunning}
-                      onClick={() => assembleEpisode(activeEpisode.id)}
-                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-medium bg-white/8 text-zinc-100 hover:bg-white/14 disabled:opacity-50 whitespace-nowrap shrink-0"
-                    >
-                      <Film className="w-3.5 h-3.5" />
-                      <span>Rakit episode saja</span>
-                    </button>
+                  {(() => {
+                    const readyAssemblyCount = activeEpisode.shots.filter((sh) =>
+                      state.productionMode === "video"
+                        ? Boolean(sh.aiVideoAssetId)
+                        : Boolean(sh.startImageAssetId)
+                    ).length;
+                    const canAssembleOnly = readyAssemblyCount > 0;
+                    return (
+                      <div className="flex flex-col items-end gap-1.5">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <button
+                            type="button"
+                            disabled={isRunning || !canAssembleOnly}
+                            title={
+                              canAssembleOnly
+                                ? "Rakit ulang video dari shot yang sudah selesai"
+                                : "Buat gambar shot terlebih dahulu sebelum merakit episode"
+                            }
+                            onClick={() => handleAssembleEpisodeOnly(activeEpisode.id)}
+                            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-medium bg-white/8 text-zinc-100 hover:bg-white/14 disabled:opacity-50 disabled:cursor-not-allowed whitespace-nowrap shrink-0"
+                          >
+                            <Film className="w-3.5 h-3.5" />
+                            <span>Rakit episode saja</span>
+                          </button>
 
-                    <button
-                      type="button"
-                      disabled={isRunning}
-                      onClick={() => requestEpisodeProduction(activeEpisode)}
-                      className="inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-semibold bg-blue-600 text-white hover:bg-blue-500 disabled:opacity-50 whitespace-nowrap shrink-0"
-                    >
-                      {isRunning ? (
-                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                      ) : (
-                        <Play className="w-3.5 h-3.5" />
-                      )}
-                      <span>
-                        {isRunning
-                          ? "Memproduksi..."
-                          : getEpisodeEstimate(activeEpisode).label}
-                      </span>
-                    </button>
-                  </div>
+                          <button
+                            type="button"
+                            disabled={
+                              isRunning ||
+                              Boolean(liveSeriesCritic && !liveSeriesCritic.passed) ||
+                              (countSheetsMissing().missingChars +
+                                countSheetsMissing().missingLocs +
+                                activeEpisode.shots.filter((s) => !s.startImageAssetId).length >
+                                0 &&
+                                imageProviderStatus.missingDeepInfraKey)
+                            }
+                            onClick={() => requestEpisodeProduction(activeEpisode)}
+                            title={
+                              imageProviderStatus.missingDeepInfraKey
+                                ? DEEPINFRA_MISSING_KEY_MESSAGE
+                                : liveSeriesCritic && !liveSeriesCritic.passed
+                                ? liveSeriesCritic.issues[0] ||
+                                  "Perbaiki masalah Kritikus terlebih dahulu"
+                                : undefined
+                            }
+                            className="inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-semibold bg-blue-600 text-white hover:bg-blue-500 disabled:opacity-50 disabled:cursor-not-allowed whitespace-nowrap shrink-0"
+                          >
+                            {isRunning ? (
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                            ) : (
+                              <Play className="w-3.5 h-3.5" />
+                            )}
+                            <span>
+                              {isRunning
+                                ? "Memproduksi..."
+                                : getEpisodeEstimate(activeEpisode).label}
+                            </span>
+                          </button>
+                        </div>
+                        {!canAssembleOnly && (
+                          <p className="text-[11px] text-amber-300/90">
+                            {state.productionMode === "video"
+                              ? 'Tombol "Rakit episode saja" aktif setelah minimal 1 klip video shot selesai dibuat.'
+                              : 'Tombol "Rakit episode saja" aktif setelah minimal 1 gambar shot dibuat terlebih dahulu.'}
+                          </p>
+                        )}
+                        {liveSeriesCritic && !liveSeriesCritic.passed && (
+                          <p className="text-[11px] text-rose-300">
+                            Ditahan Kritikus: {liveSeriesCritic.issues[0]}
+                          </p>
+                        )}
+                      </div>
+                    );
+                  })()}
                 </div>
 
                 {/* Assembly Options: Subtitle, Transition, Music */}
@@ -2398,10 +2855,15 @@ ATURAN PERENCANAAN SHOT PER EPISODE:
                   durationSec={activeEpisode.finalVideoDurationSec ?? 0}
                   aspectRatio={state.format}
                   tabInterrupted={episodeTabInterrupted[activeEpisode.id]}
+                  alreadySaved={Boolean(
+                    activeEpisode.finalVideoAssetId &&
+                      activeEpisode.savedVideoAssetId === activeEpisode.finalVideoAssetId
+                  )}
                   onSaveToLibrary={async (blob, ext) => {
-                    const assetId = await saveAssetBlob(blob, "video");
+                    const assetId =
+                      activeEpisode.finalVideoAssetId ?? (await saveAssetBlob(blob, "video"));
                     await addToLibrary({
-                      title: `${state.title} — ${activeEpisode.title}`,
+                      title: `${state.title.trim() || "Series"} — ${activeEpisode.title}`,
                       tool: "series",
                       kind: "video",
                       assetId,
@@ -2412,7 +2874,12 @@ ATURAN PERENCANAAN SHOT PER EPISODE:
                       ...p,
                       episodes: p.episodes.map((ep) =>
                         ep.id === activeEpisode.id
-                          ? { ...ep, finalVideoAssetId: assetId, finalVideoExt: ext }
+                          ? {
+                              ...ep,
+                              finalVideoAssetId: assetId,
+                              finalVideoExt: ext,
+                              savedVideoAssetId: assetId,
+                            }
                           : ep
                       ),
                     }));
@@ -2487,6 +2954,7 @@ ATURAN PERENCANAAN SHOT PER EPISODE:
                             title: `${state.title} - ${activeEpisode.title}`,
                             aspectRatio: state.format,
                             clips,
+                            transcriptionLanguage: normalizeLanguageOption(state.language),
                           });
                         }
                       : undefined
@@ -2550,6 +3018,18 @@ ATURAN PERENCANAAN SHOT PER EPISODE:
                     }));
                   };
 
+                  const bundle = buildShotPromptBundle(sh, state);
+                  const resolvedTempo = sh.tempo ?? "sedang";
+                  const resolvedMotion = DirectorAgent.normalizeCameraMotion(
+                    sh.cameraMotion,
+                    resolvedTempo
+                  );
+                  const resolvedVoiceDir = VoiceDirectorAgent.normalizeDirection(
+                    sh.voiceDirection,
+                    resolvedTempo,
+                    { sceneIndex: sIdx }
+                  );
+
                   return (
                     <div
                       key={sh.id}
@@ -2597,7 +3077,7 @@ ATURAN PERENCANAAN SHOT PER EPISODE:
                             type="button"
                             disabled={busyItemId === sh.id || isRunning}
                             onClick={() => handleRegenerateSingleShot(activeEpisode.id, sh.id)}
-                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium bg-white/8 text-zinc-200 hover:bg-white/14 disabled:opacity-50"
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium bg-white/8 text-zinc-200 hover:bg-white/14 disabled:opacity-50 disabled:cursor-not-allowed"
                           >
                             <RefreshCw
                               className={`w-3 h-3 ${busyItemId === sh.id ? "animate-spin" : ""}`}
@@ -2692,7 +3172,7 @@ ATURAN PERENCANAAN SHOT PER EPISODE:
                         </div>
 
                         <div className="space-y-2.5 text-xs">
-                          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
                             <div>
                               <label className="block text-zinc-500 mb-1">Pembicara</label>
                               <input
@@ -2713,22 +3193,89 @@ ATURAN PERENCANAAN SHOT PER EPISODE:
                               />
                             </div>
                             <div>
-                              <label className="block text-zinc-500 mb-1">Durasi (dtk)</label>
+                              <label className="block text-zinc-500 mb-1">Tempo</label>
+                              <select
+                                value={resolvedTempo}
+                                onChange={(e) =>
+                                  updateShot({ tempo: e.target.value as AgentTempo })
+                                }
+                                className="w-full rounded bg-[#090B0F] border border-white/10 px-2 py-1.5 text-zinc-100"
+                              >
+                                <option value="lambat">Lambat</option>
+                                <option value="sedang">Sedang</option>
+                                <option value="cepat">Cepat</option>
+                              </select>
+                            </div>
+                            <div>
+                              <label className="block text-zinc-500 mb-1">Durasi (maks 8 dtk)</label>
                               <input
                                 type="number"
-                                min={2}
-                                max={8}
+                                min={1}
                                 step={0.5}
                                 value={sh.durationSec}
-                                onChange={(e) =>
+                                onChange={(e) => {
+                                  const raw = e.target.value;
+                                  const parsed = raw === "" ? 0 : Number(raw);
                                   updateShot({
-                                    durationSec: Math.min(8, Math.max(2, Number(e.target.value) || 4)),
-                                  })
-                                }
+                                    durationSec: Number.isFinite(parsed) ? parsed : 0,
+                                  });
+                                }}
                                 className="w-full rounded bg-[#090B0F] border border-white/10 px-2.5 py-1.5 font-mono text-zinc-100"
                               />
                             </div>
                           </div>
+
+                          {(sh.durationSec > 8 ||
+                            sh.durationSec < 2 ||
+                            !Number.isFinite(sh.durationSec)) && (
+                            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-rose-300 bg-rose-500/10 border border-rose-500/25 rounded px-2.5 py-1.5">
+                              <span>
+                                {sh.durationSec > 8
+                                  ? `Shot ${sIdx + 1}: Durasi ${sh.durationSec} detik melebihi 8 detik — ubah ke ≤ 8 detik atau jepit ke 8 detik.`
+                                  : `Shot ${sIdx + 1}: Durasi harus antara 2–8 detik.`}
+                              </span>
+                              {sh.durationSec > 8 && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    const note = `Shot ${sIdx + 1}: Durasi melebihi 8 detik — dijepit ke 8 detik.`;
+                                    setState((p) => {
+                                      const prevReasons = p.criticReport?.repairReasons ?? [];
+                                      const nextReasons = prevReasons.includes(note)
+                                        ? prevReasons
+                                        : [...prevReasons, note];
+                                      return {
+                                        ...p,
+                                        episodes: p.episodes.map((ep) =>
+                                          ep.id === activeEpisode.id
+                                            ? {
+                                                ...ep,
+                                                shots: ep.shots.map((item) =>
+                                                  item.id === sh.id
+                                                    ? { ...item, durationSec: 8 }
+                                                    : item
+                                                ),
+                                              }
+                                            : ep
+                                        ),
+                                        criticReport: {
+                                          checkedAt: Date.now(),
+                                          passed: true,
+                                          repairedOnce: true,
+                                          issues: [],
+                                          repairReasons: nextReasons,
+                                          summary: `Kritikus menjepit durasi Shot ${sIdx + 1} ke 8 detik.`,
+                                        },
+                                      };
+                                    });
+                                  }}
+                                  className="px-2 py-0.5 rounded bg-amber-500/20 text-amber-200 hover:bg-amber-500/30 font-medium whitespace-nowrap shrink-0"
+                                >
+                                  Jepit ke 8 dtk
+                                </button>
+                              )}
+                            </div>
+                          )}
 
                           <div>
                             <div className="flex items-center justify-between mb-1">
@@ -2782,9 +3329,81 @@ ATURAN PERENCANAAN SHOT PER EPISODE:
                               rows={2}
                               value={sh.visualDescription}
                               onChange={(e) => updateShot({ visualDescription: e.target.value })}
+                              placeholder="Isi deskripsi visual shot..."
                               className="w-full rounded bg-[#090B0F] border border-white/10 px-2.5 py-1.5 text-zinc-200"
                             />
+                            {(!sh.visualDescription.trim() || !bundle.imagePrompt.trim()) && (
+                              <p className="mt-1 text-[11px] text-rose-300 bg-rose-500/10 border border-rose-500/25 rounded px-2 py-1">
+                                {!sh.visualDescription.trim()
+                                  ? `Shot ${sIdx + 1}: Prompt adegan kosong — isi dulu sebelum generate.`
+                                  : `Shot ${sIdx + 1}: Prompt gambar final kosong — isi dulu sebelum generate.`}
+                              </p>
+                            )}
                           </div>
+
+                          {sh.dialogue.trim() && (
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                              <div>
+                                <label className="block text-zinc-500 mb-1">
+                                  Pengarah Suara — Emosi
+                                </label>
+                                <input
+                                  type="text"
+                                  value={resolvedVoiceDir.emotion}
+                                  onChange={(e) =>
+                                    updateShot({
+                                      voiceDirection: {
+                                        ...resolvedVoiceDir,
+                                        emotion: e.target.value,
+                                      },
+                                    })
+                                  }
+                                  className="w-full rounded bg-[#090B0F] border border-white/10 px-2.5 py-1.5 text-zinc-200"
+                                />
+                              </div>
+                              <div>
+                                <label className="block text-zinc-500 mb-1">
+                                  Pengarah Suara — Kecepatan
+                                </label>
+                                <select
+                                  value={resolvedVoiceDir.pace}
+                                  onChange={(e) =>
+                                    updateShot({
+                                      voiceDirection: {
+                                        ...resolvedVoiceDir,
+                                        pace: e.target.value as AgentVoiceDirection["pace"],
+                                      },
+                                    })
+                                  }
+                                  className="w-full rounded bg-[#090B0F] border border-white/10 px-2.5 py-1.5 text-zinc-200"
+                                >
+                                  <option value="lambat">Lambat</option>
+                                  <option value="normal">Normal</option>
+                                  <option value="cepat">Cepat</option>
+                                </select>
+                              </div>
+                            </div>
+                          )}
+
+                          <PromptPreviewPanel
+                            assembledImagePrompt={bundle.imagePrompt}
+                            customImagePrompt={sh.customImagePrompt}
+                            onChangeCustomPrompt={(val) =>
+                              updateShot({ customImagePrompt: val })
+                            }
+                            videoPrompt={bundle.videoPrompt}
+                            ttsStylePrompt={
+                              sh.dialogue.trim() ? bundle.ttsStylePrompt : undefined
+                            }
+                            consistencyInjected={bundle.consistencyInjected}
+                            cameraAngle={sh.cameraAngle}
+                            cameraMotion={resolvedMotion}
+                            tempo={resolvedTempo}
+                            transitionNote={sh.transitionNote}
+                            voiceDirection={
+                              sh.dialogue.trim() ? resolvedVoiceDir : undefined
+                            }
+                          />
                         </div>
                       </div>
                     </div>
@@ -2802,7 +3421,7 @@ ATURAN PERENCANAAN SHOT PER EPISODE:
         limitCheck={pendingLimitCheck}
         warningText={
           pendingAction?.type === "episode" && state.productionMode === "video"
-            ? "Mode Video AI membuat klip video berdialog untuk setiap shot dengan biaya lebih tinggi daripada gambar diam."
+            ? "Mode Video AI membuat klip video animasi AI untuk setiap shot (tanpa lip-sync presisi) dengan biaya lebih tinggi daripada gambar diam."
             : undefined
         }
         onCancel={() => setConfirmOpen(false)}

@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   AlertTriangle,
   BookmarkPlus,
@@ -19,6 +19,7 @@ interface VideoResultPanelProps {
   durationSec: number;
   aspectRatio: string;
   tabInterrupted?: boolean;
+  alreadySaved?: boolean;
   onSaveToLibrary: (blob: Blob, ext: "mp4" | "webm") => Promise<void>;
   onConvertedMp4?: (mp4Blob: Blob) => void;
   onSendToMediaStudio?: () => Promise<void> | void;
@@ -31,6 +32,7 @@ export function VideoResultPanel({
   durationSec,
   aspectRatio,
   tabInterrupted,
+  alreadySaved,
   onSaveToLibrary,
   onConvertedMp4,
   onSendToMediaStudio,
@@ -39,9 +41,13 @@ export function VideoResultPanel({
   const [convertPct, setConvertPct] = useState(0);
   const [convertError, setConvertError] = useState("");
   const [saving, setSaving] = useState(false);
-  const [saved, setSaved] = useState(false);
+  const [saved, setSaved] = useState(Boolean(alreadySaved));
   const [sendingStudio, setSendingStudio] = useState(false);
   const convertAbortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    setSaved(Boolean(alreadySaved));
+  }, [videoBlob, alreadySaved]);
 
   const safeFileBase =
     (title || "motionku-video")

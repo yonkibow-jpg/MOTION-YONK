@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import {
+  AlertTriangle,
   ArrowRight,
   BookOpen,
   Clapperboard,
@@ -7,10 +8,16 @@ import {
   FolderOpen,
   Layers,
   Mic,
-  Wand2,
+  ShieldCheck,
+  Trash2,
 } from "lucide-react";
 import { AppRoute } from "../components/Sidebar";
-import { listProjects, StoredProject, ToolKind } from "../lib/store";
+import { deleteProject, listProjects, StoredProject, ToolKind } from "../lib/store";
+import {
+  clearSharedStoryBible,
+  loadSharedStoryBible,
+  SharedStoryBible,
+} from "../lib/agents";
 
 interface StoryStudioPageProps {
   onNavigate: (route: AppRoute) => void;
@@ -21,24 +28,50 @@ const TOOL_LABELS: Record<ToolKind, string> = {
   "narrated-video": "Narrated video",
   storyboard: "Storyboard",
   comic: "Comic",
-  series: "Series",
+  series: "Series from a script",
   "media-studio": "Media Studio",
 };
 
 export function StoryStudioPage({ onNavigate, onOpenProject }: StoryStudioPageProps) {
   const [recentProjects, setRecentProjects] = useState<StoredProject<unknown>[]>([]);
+  const [pendingDeleteProject, setPendingDeleteProject] =
+    useState<StoredProject<unknown> | null>(null);
+  const [deletingProjectId, setDeletingProjectId] = useState<string | null>(null);
+  const [deleteError, setDeleteError] = useState("");
+  const [sharedBible, setSharedBible] = useState<SharedStoryBible | null>(null);
 
   useEffect(() => {
     let active = true;
+    setSharedBible(loadSharedStoryBible());
     listProjects()
       .then((all) => {
-        if (active) setRecentProjects(all.slice(0, 5));
+        if (active) setRecentProjects(all);
       })
       .catch(() => {});
     return () => {
       active = false;
     };
   }, []);
+
+  const handleConfirmDeleteProject = async () => {
+    if (!pendingDeleteProject) return;
+    const targetId = pendingDeleteProject.id;
+    setDeletingProjectId(targetId);
+    setDeleteError("");
+    try {
+      // Hapus hanya entri proyek dari store "projects"; item di Pustaka tidak ikut dihapus.
+      await deleteProject(targetId);
+      const all = await listProjects();
+      setRecentProjects(all);
+      setPendingDeleteProject(null);
+    } catch (err) {
+      setDeleteError(
+        err instanceof Error ? err.message : "Gagal menghapus proyek."
+      );
+    } finally {
+      setDeletingProjectId(null);
+    }
+  };
 
   const cards: Array<{
     id: AppRoute;
@@ -50,36 +83,29 @@ export function StoryStudioPage({ onNavigate, onOpenProject }: StoryStudioPagePr
       id: "series",
       title: "Series from a script",
       description:
-        "Pecah naskah panjang menjadi episode berkesinambungan dengan lembar karakter dan lokasi terkunci.",
+        "Ubah naskah menjadi daftar pemeran, acuan lokasi, adegan, dan episode berdialog yang konsisten.",
       icon: Layers,
     },
     {
       id: "storyboard",
       title: "Storyboard",
       description:
-        "Rancang buku karakter dan rangkaian frame berkesinambungan dari cerita hingga video siap tonton.",
+        "Buat hingga 8 frame berkesinambungan dengan karakter, pencahayaan, dan gaya visual yang sama hingga menjadi video.",
       icon: Clapperboard,
     },
     {
       id: "comic",
       title: "Comic",
       description:
-        "Susun cerita menjadi halaman panel komik atau strip Webtoon lengkap dengan balon dialog yang bisa diedit.",
+        "Susun ide atau naskah menjadi satu bab halaman komik atau webtoon berbalon kata yang bisa diedit.",
       icon: BookOpen,
     },
     {
       id: "narrated-video",
       title: "Narrated video",
       description:
-        "Buat video penjelas tanpa wajah dari topik atau naskah lengkap dengan suara AI dan caption otomatis.",
+        "Buat video tanpa wajah dengan narasi suara AI, caption, dan musik latar dalam rasio 16:9 dan 9:16.",
       icon: Mic,
-    },
-    {
-      id: "media-studio",
-      title: "Media Studio",
-      description:
-        "Kanvas timeline multi-jalur dengan agen asisten AI untuk menyunting video, audio, dan caption.",
-      icon: Wand2,
     },
   ];
 
@@ -91,7 +117,7 @@ export function StoryStudioPage({ onNavigate, onOpenProject }: StoryStudioPagePr
             Story Studio
           </h1>
           <p className="text-base text-zinc-300 leading-relaxed">
-            Ubah ide atau naskah jadi cerita multi-adegan yang konsisten. Setiap langkah menampilkan estimasi biayanya sebelum dijalankan.
+            Pilih format cerita di bawah untuk mulai membuat serial, storyboard, komik, atau video bernarasi. Estimasi skor biaya ditampilkan di setiap langkah sebelum dijalankan.
           </p>
         </div>
 
@@ -115,108 +141,274 @@ export function StoryStudioPage({ onNavigate, onOpenProject }: StoryStudioPagePr
         </div>
       </section>
 
-      {/* Pintasan ke 5 Tool */}
+      {/* 4 Format Cerita */}
       <section className="space-y-4">
         <h2 className="text-base font-semibold text-zinc-100">
-          Pintasan Studio (5 Tool)
+          Pilih Format Cerita
         </h2>
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           {cards.map((card) => {
             const Icon = card.icon;
             return (
-              <div
+              <button
                 key={card.id}
-                className="rounded-xl bg-[#11141B] border border-white/8 p-5 flex flex-col justify-between gap-4 hover:border-white/18 transition-colors"
+                type="button"
+                onClick={() => onNavigate(card.id)}
+                className="text-left rounded-xl bg-[#11141B] border border-white/8 p-6 flex flex-col justify-between gap-5 hover:border-blue-500/40 hover:bg-[#141822] focus-visible:outline-2 focus-visible:outline-blue-500 transition-colors group"
               >
                 <div className="space-y-3">
-                  <div className="w-9 h-9 rounded-lg bg-white/6 border border-white/8 flex items-center justify-center text-zinc-200">
-                    <Icon className="w-4.5 h-4.5" />
+                  <div className="w-10 h-10 rounded-lg bg-white/6 border border-white/8 flex items-center justify-center text-zinc-200 group-hover:text-blue-300 group-hover:border-blue-500/30 transition-colors">
+                    <Icon className="w-5 h-5" />
                   </div>
                   <div>
                     <h3 className="text-base font-semibold text-zinc-50">
                       {card.title}
                     </h3>
-                    <p className="mt-1 text-xs text-zinc-400 leading-relaxed">
+                    <p className="mt-1.5 text-xs text-zinc-400 leading-relaxed">
                       {card.description}
                     </p>
                   </div>
                 </div>
 
                 <div>
-                  <button
-                    type="button"
-                    onClick={() => onNavigate(card.id)}
-                    className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs font-semibold bg-blue-600/20 text-blue-300 border border-blue-500/30 hover:bg-blue-600/30 focus-visible:outline-2 focus-visible:outline-blue-500 transition-colors whitespace-nowrap shrink-0"
-                  >
-                    <span>Mulai</span>
+                  <span className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs font-semibold bg-blue-600/20 text-blue-300 border border-blue-500/30 group-hover:bg-blue-600/30 transition-colors whitespace-nowrap">
+                    <span>Buka editor</span>
                     <ArrowRight className="w-3.5 h-3.5" />
-                  </button>
+                  </span>
                 </div>
-              </div>
+              </button>
             );
           })}
         </div>
       </section>
 
-      {/* 5 Proyek Terakhir */}
+      {/* My stories / Proyek Saya */}
       <section className="space-y-3">
-        <div className="flex items-center justify-between">
+        <div className="flex items-center justify-between gap-2">
           <h2 className="text-base font-semibold text-zinc-100">
-            5 Proyek Terakhir
+            My stories (Proyek Saya)
           </h2>
+          {recentProjects.length > 0 && (
+            <span className="text-xs font-mono tabular-nums text-zinc-400">
+              {recentProjects.length} proyek tersimpan
+            </span>
+          )}
         </div>
 
         {recentProjects.length === 0 ? (
           <div className="rounded-xl bg-[#11141B] border border-white/8 p-6 text-sm text-zinc-400">
-            Belum ada proyek tersimpan. Pilih salah satu tool di atas untuk mulai membuat cerita.
+            Belum ada proyek tersimpan. Pilih salah satu format di atas untuk mulai membuat cerita pertama Anda.
           </div>
         ) : (
           <div className="divide-y divide-white/8 rounded-xl bg-[#11141B] border border-white/8 overflow-hidden">
-            {recentProjects.map((proj) => (
-              <div
-                key={proj.id}
-                className="px-4 py-3.5 flex flex-wrap items-center justify-between gap-3 hover:bg-white/3 transition-colors"
-              >
-                <div className="min-w-0">
-                  <div className="flex items-center gap-2 text-xs text-zinc-400">
-                    <span className="font-medium text-blue-300">
-                      {TOOL_LABELS[proj.tool] ?? proj.tool}
-                    </span>
-                    <span aria-hidden="true">·</span>
-                    <span className="inline-flex items-center gap-1 font-mono tabular-nums">
-                      <Clock className="w-3 h-3" />
-                      {new Date(proj.updatedAt).toLocaleDateString("id-ID", {
-                        day: "numeric",
-                        month: "short",
-                        hour: "2-digit",
-                        minute: "2-digit",
-                      })}
-                    </span>
-                  </div>
-                  <h3 className="text-sm font-semibold text-zinc-100 truncate mt-0.5">
-                    {proj.title || "Tanpa judul"}
-                  </h3>
-                </div>
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (onOpenProject) {
-                      onOpenProject(proj.tool, proj.id);
-                    } else {
-                      onNavigate(proj.tool as AppRoute);
-                    }
-                  }}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-medium bg-white/8 text-zinc-100 hover:bg-white/14 focus-visible:outline-2 focus-visible:outline-blue-500 whitespace-nowrap shrink-0"
+            {recentProjects.map((proj) => {
+              const projTitle = proj.title || "Tanpa judul";
+              return (
+                <div
+                  key={proj.id}
+                  className="px-4 py-3.5 flex flex-wrap items-center justify-between gap-3 hover:bg-white/3 transition-colors"
                 >
-                  <span>Lanjutkan</span>
-                  <ArrowRight className="w-3.5 h-3.5" />
-                </button>
-              </div>
-            ))}
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2 text-xs text-zinc-400">
+                      <span className="font-medium text-blue-300">
+                        {TOOL_LABELS[proj.tool] ?? proj.tool}
+                      </span>
+                      <span aria-hidden="true">·</span>
+                      <span className="inline-flex items-center gap-1 font-mono tabular-nums">
+                        <Clock className="w-3 h-3" />
+                        {new Date(proj.updatedAt).toLocaleDateString("id-ID", {
+                          day: "numeric",
+                          month: "short",
+                          hour: "2-digit",
+                          minute: "2-digit",
+                        })}
+                      </span>
+                    </div>
+                    <h3 className="text-sm font-semibold text-zinc-100 truncate mt-0.5">
+                      {projTitle}
+                    </h3>
+                  </div>
+
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (onOpenProject) {
+                          onOpenProject(proj.tool, proj.id);
+                        } else {
+                          onNavigate(proj.tool as AppRoute);
+                        }
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-medium bg-white/8 text-zinc-100 hover:bg-white/14 focus-visible:outline-2 focus-visible:outline-blue-500 whitespace-nowrap shrink-0"
+                    >
+                      <span>Lanjutkan</span>
+                      <ArrowRight className="w-3.5 h-3.5" />
+                    </button>
+
+                    <button
+                      type="button"
+                      aria-label={`Hapus proyek ${projTitle}`}
+                      onClick={() => {
+                        setDeleteError("");
+                        setPendingDeleteProject(proj);
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-rose-500/10 text-rose-300 border border-rose-500/20 hover:bg-rose-500/20 focus-visible:outline-2 focus-visible:outline-rose-400 whitespace-nowrap shrink-0 transition-colors"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      <span>Hapus</span>
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
           </div>
         )}
       </section>
+
+      {/* 1 Agen AI + 6 Pemeriksa & Buku Karakter Bersama */}
+      <section className="rounded-2xl bg-[#11141B] border border-white/8 p-6 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2">
+            <ShieldCheck className="w-5 h-5 text-blue-400 shrink-0" />
+            <div>
+              <h2 className="text-base font-semibold text-zinc-100">
+                1 Agen AI + 6 Pemeriksa &amp; Buku Karakter Bersama
+              </h2>
+              <p className="text-xs text-zinc-400">
+                Satu buku karakter dan lokasi dipakai bersama di Series, Storyboard, Comic, dan Narrated video.
+              </p>
+            </div>
+          </div>
+
+          {sharedBible && (
+            <button
+              type="button"
+              onClick={() => {
+                clearSharedStoryBible();
+                setSharedBible(null);
+              }}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-white/6 text-zinc-300 hover:bg-white/12 hover:text-white transition-colors whitespace-nowrap shrink-0"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              <span>Kosongkan buku bersama</span>
+            </button>
+          )}
+        </div>
+
+        <div className="text-xs text-zinc-400 space-y-1">
+          <div>
+            Agen AI:{" "}
+            <span className="text-blue-300">Penulis Cerita</span>{" "}
+            <span className="text-zinc-500">(Kritikus mengulang 1× hanya jika hasil frame kosong)</span>
+            <span aria-hidden="true"> · </span>
+            <span className="text-blue-300">Prompt Engineer</span>{" "}
+            <span className="text-zinc-500">(1 panggilan/frame di Storyboard)</span>
+          </div>
+          <div>
+            Pemeriksa lokal (bukan AI):{" "}
+            <span className="text-zinc-200">
+              Sutradara · Pengarah Suara · Penjaga Konsistensi · Kritikus · Penjaga Biaya
+            </span>
+          </div>
+        </div>
+
+        {sharedBible ? (
+          <div className="rounded-xl bg-[#090B0F] border border-white/8 p-4 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+              <span className="font-semibold text-zinc-100">
+                {sharedBible.title}
+              </span>
+              <span className="text-zinc-400 font-mono tabular-nums">
+                {sharedBible.characters.length} karakter · Lokasi: {sharedBible.location || "-"} · Pencahayaan per proyek
+              </span>
+            </div>
+            {sharedBible.characters.length > 0 && (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                {sharedBible.characters.map((ch) => (
+                  <div
+                    key={ch.id}
+                    className="rounded-lg bg-[#11141B] border border-white/6 px-3 py-2 text-xs space-y-0.5"
+                  >
+                    <div className="font-semibold text-zinc-100">{ch.name}</div>
+                    <p className="text-zinc-400 line-clamp-2">
+                      {[ch.age, ch.face, ch.hair, ch.outfit, ch.signatureColors]
+                        .filter(Boolean)
+                        .join(" · ")}
+                    </p>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        ) : (
+          <div className="rounded-xl bg-[#090B0F] border border-white/8 p-4 text-xs text-zinc-400">
+            Belum ada Buku Karakter &amp; Lokasi bersama. Saat Anda menyusun cerita di salah satu format di atas, karakter dan lokasi otomatis tersimpan di sini agar konsisten di semua tab.
+          </div>
+        )}
+      </section>
+
+      {pendingDeleteProject && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="delete-project-title"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm p-4"
+        >
+          <div className="w-full max-w-md rounded-2xl bg-[#11141B] border border-white/10 p-6 space-y-4">
+            <div className="flex items-start gap-3">
+              <div className="p-2 rounded-lg bg-rose-500/15 text-rose-400 shrink-0">
+                <AlertTriangle className="w-5 h-5" />
+              </div>
+              <div className="space-y-1.5">
+                <h3
+                  id="delete-project-title"
+                  className="text-base font-semibold text-zinc-50"
+                >
+                  Hapus proyek permanen?
+                </h3>
+                <p className="text-sm text-zinc-300 leading-relaxed">
+                  Proyek{" "}
+                  <strong className="text-zinc-100">
+                    {pendingDeleteProject.title || "Tanpa judul"}
+                  </strong>{" "}
+                  ({TOOL_LABELS[pendingDeleteProject.tool] ?? pendingDeleteProject.tool}) akan dihapus secara permanen dari daftar My stories.
+                </p>
+                <p className="text-xs text-zinc-400">
+                  Hasil media yang sudah tersimpan di Pustaka tidak akan ikut terhapus.
+                </p>
+              </div>
+            </div>
+
+            {deleteError && (
+              <p className="text-xs text-rose-300 bg-rose-500/10 border border-rose-500/20 rounded-lg px-3 py-2">
+                {deleteError}
+              </p>
+            )}
+
+            <div className="flex items-center justify-end gap-2.5 pt-2">
+              <button
+                type="button"
+                disabled={deletingProjectId !== null}
+                onClick={() => {
+                  setDeleteError("");
+                  setPendingDeleteProject(null);
+                }}
+                className="px-4 py-2 rounded-lg text-sm font-medium text-zinc-300 bg-white/5 hover:bg-white/10 disabled:opacity-50 transition-colors"
+              >
+                Batal
+              </button>
+              <button
+                type="button"
+                disabled={deletingProjectId !== null}
+                onClick={handleConfirmDeleteProject}
+                className="px-4 py-2 rounded-lg text-sm font-semibold text-white bg-rose-600 hover:bg-rose-500 disabled:opacity-50 transition-colors"
+              >
+                {deletingProjectId ? "Menghapus..." : "Hapus permanen"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

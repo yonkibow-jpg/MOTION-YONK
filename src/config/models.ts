@@ -1,85 +1,3 @@
-export const GEMINI_MODELS = {
-  text: "gemini-4-hydrogen",
-  textComplex: "gemini-4-neon",
-  image: "gemini-3.1-flash-lite-image",
-  imageHighQuality: "gemini-nano-banana-3",
-  tts: "gemini-3.8-flash-lite-tts",
-  video: "gemini-omni-1.2-flash",
-  transcribe: "gemini-3.5-transcribe",
-} as const;
-
-export interface ModelChoiceOption {
-  id: string;
-  label: string;
-  note: string;
-}
-
-export const MODEL_CHOICES: {
-  text: ModelChoiceOption[];
-  image: ModelChoiceOption[];
-  tts: ModelChoiceOption[];
-  video: ModelChoiceOption[];
-} = {
-  text: [
-    {
-      id: "gemini-4-hydrogen",
-      label: "Gemini 4 Hydrogen (Default)",
-      note: "Cepat & hemat untuk perencanaan naskah dan JSON.",
-    },
-    {
-      id: "gemini-3.1-flash-lite",
-      label: "Gemini 3.1 Flash Lite",
-      note: "Ringan dan sangat hemat kuota.",
-    },
-    {
-      id: "gemini-4-neon",
-      label: "Gemini 4 Neon",
-      note: "Penalaran mendalam untuk naskah panjang.",
-    },
-    {
-      id: "gemini-4-carbon",
-      label: "Gemini 4 Carbon",
-      note: "Analisis naskah kompleks berkapasitas tinggi.",
-    },
-  ],
-  image: [
-    {
-      id: "gemini-3.1-flash-lite-image",
-      label: "Gemini 3.1 Flash Lite Image (Default)",
-      note: "Cepat, konsisten, dan paling hemat.",
-    },
-    {
-      id: "gemini-nano-banana-3",
-      label: "Gemini Nano Banana 3",
-      note: "Detail tinggi & referensi kompleks (berbayar).",
-    },
-    {
-      id: "gemini-3-pro-image",
-      label: "Gemini 3 Pro Image",
-      note: "Kualitas ilustrasi studio pro (berbayar).",
-    },
-  ],
-  tts: [
-    {
-      id: "gemini-3.8-flash-lite-tts",
-      label: "Gemini 3.8 Flash Lite TTS (Default)",
-      note: "Cepat dan jelas untuk narasi serta dialog.",
-    },
-    {
-      id: "gemini-3.8-flash-tts",
-      label: "Gemini 3.8 Flash TTS",
-      note: "Ekspresif untuk dialog naskah dramatis.",
-    },
-  ],
-  video: [
-    {
-      id: "gemini-omni-1.2-flash",
-      label: "Gemini Omni 1.2 Flash (Default)",
-      note: "Generasi video dari gambar dan dialog.",
-    },
-  ],
-};
-
 export type TtsVoiceId = "Kore" | "Puck" | "Charon" | "Fenrir" | "Zephyr";
 
 export interface TtsVoiceOption {
@@ -121,3 +39,143 @@ export const TTS_VOICES: TtsVoiceOption[] = [
     sampleText: "Malam turun perlahan, membawa kisah baru dari sudut kota.",
   },
 ];
+
+export type NarratedVoiceTier = "standard" | "premium";
+
+export interface NarratedVoicePreset {
+  id: string;
+  name: string;
+  tier: NarratedVoiceTier;
+  engineVoiceId: TtsVoiceId;
+  styleHint: string;
+  description: string;
+  sampleText: string;
+}
+
+export const NARRATED_VOICE_PRESETS: NarratedVoicePreset[] = [
+  // Standard (6)
+  {
+    id: "warm-narrator",
+    name: "Warm narrator",
+    tier: "standard",
+    engineVoiceId: "Zephyr",
+    styleHint: "warm, gentle, welcoming storytelling tone, steady moderate pace",
+    description: "Hangat dan akrab untuk kisah dan dokumenter ringan.",
+    sampleText: "Halo, selamat datang. Mari simak kisah menarik ini bersama.",
+  },
+  {
+    id: "bright-explainer",
+    name: "Bright explainer",
+    tier: "standard",
+    engineVoiceId: "Puck",
+    styleHint: "bright, upbeat, curious explainer tone, crisp articulation",
+    description: "Cerah dan jelas untuk menjelaskan konsep dengan cepat.",
+    sampleText: "Tahukah kamu kenapa hal sederhana ini bekerja sangat cepat?",
+  },
+  {
+    id: "deep-storyteller",
+    name: "Deep storyteller",
+    tier: "standard",
+    engineVoiceId: "Charon",
+    styleHint: "deep, resonant, dramatic baritone storyteller, measured pacing",
+    description: "Berat dan berwibawa untuk sejarah, misteri, dan epik.",
+    sampleText: "Di balik kabut waktu, tersimpan rahasia yang mengubah segalanya.",
+  },
+  {
+    id: "friendly-host",
+    name: "Friendly host",
+    tier: "standard",
+    engineVoiceId: "Kore",
+    styleHint: "friendly conversational host voice, approachable, natural warmth",
+    description: "Ramah seperti pembawa acara santai dan mudah diikuti.",
+    sampleText: "Hai semuanya! Hari ini kita bakal bahas topik yang seru banget.",
+  },
+  {
+    id: "calm-teacher",
+    name: "Calm teacher",
+    tier: "standard",
+    engineVoiceId: "Kore",
+    styleHint: "calm, patient educator voice, soothing cadence with clear pauses",
+    description: "Tenang, sabar, dan teratur untuk materi belajar.",
+    sampleText: "Mari kita pelajari langkah demi langkah agar mudah dipahami.",
+  },
+  {
+    id: "energetic-creator",
+    name: "Energetic creator",
+    tier: "standard",
+    engineVoiceId: "Puck",
+    styleHint: "high-energy dynamic creator voice, lively inflection, brisk pace",
+    description: "Bersemangat dan bertenaga untuk video singkat berkecepatan tinggi.",
+    sampleText: "Tunggu dulu! Tiga fakta ini bakal bikin kamu kaget hari ini.",
+  },
+  // Premium (6)
+  {
+    id: "aria",
+    name: "Aria",
+    tier: "premium",
+    engineVoiceId: "Zephyr",
+    styleHint: "polished studio documentary narrator, poised, expressive nuanced phrasing",
+    description: "Halus, ekspresif, berintonasi dokumenter studio.",
+    sampleText: "Setiap detail kecil menyimpan cerita besar di baliknya.",
+  },
+  {
+    id: "marcus",
+    name: "Marcus",
+    tier: "premium",
+    engineVoiceId: "Fenrir",
+    styleHint: "authoritative cinematic male voice, confident bass weight, crisp diction",
+    description: "Tegas, sinematik, dengan artikulasi vokal berkarakter.",
+    sampleText: "Ketika keputusan dibuat, seluruh arah sejarah mulai berubah.",
+  },
+  {
+    id: "sofia",
+    name: "Sofia",
+    tier: "premium",
+    engineVoiceId: "Kore",
+    styleHint: "eloquent expressive narrator, warm midrange, cinematic cadence",
+    description: "Fasih, jernih, dengan ritme penceritaan sinematik.",
+    sampleText: "Bayangkan dunia yang bergerak tenang sebelum fajar menyingsing.",
+  },
+  {
+    id: "kenji",
+    name: "Kenji",
+    tier: "premium",
+    engineVoiceId: "Charon",
+    styleHint: "focused calm analytical voice, precise pacing, subtle dramatic tension",
+    description: "Tenang, analitis, dengan penekanan kata yang presisi.",
+    sampleText: "Perhatikan polanya. Dari sinilah seluruh sistem mulai bekerja.",
+  },
+  {
+    id: "priya",
+    name: "Priya",
+    tier: "premium",
+    engineVoiceId: "Zephyr",
+    styleHint: "bright articulate studio host, melodic warmth, engaging emphasis",
+    description: "Artikulatif, melodi suara hangat, dan menarik perhatian.",
+    sampleText: "Ada satu alasan utama mengapa ide ini bertahan hingga kini.",
+  },
+  {
+    id: "leo",
+    name: "Leo",
+    tier: "premium",
+    engineVoiceId: "Fenrir",
+    styleHint: "charismatic bold presenter, punchy rhythm, high clarity",
+    description: "Karismatik dan mantap dengan ritme penyajian tajam.",
+    sampleText: "Siap? Mari kita bongkar inti ceritanya dalam satu menit.",
+  },
+];
+
+export function resolveNarratedVoicePreset(
+  presetId?: string,
+  legacyVoiceId?: string
+): NarratedVoicePreset {
+  const byId = NARRATED_VOICE_PRESETS.find((v) => v.id === presetId);
+  if (byId) return byId;
+  if (legacyVoiceId) {
+    const legacyMatch = NARRATED_VOICE_PRESETS.find(
+      (v) => v.engineVoiceId === legacyVoiceId
+    );
+    if (legacyMatch) return legacyMatch;
+  }
+  return NARRATED_VOICE_PRESETS[0];
+}

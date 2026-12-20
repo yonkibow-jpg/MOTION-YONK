@@ -45,13 +45,23 @@ export async function checkSessionCostLimit(estimateScore: number): Promise<Sess
   };
 }
 
-export function estimateTextPlanCost(label = "Rencanakan naskah (~1 panggilan AI)"): CostEstimate {
-  const score = calculateCostScore({ text: 1 });
+export function estimateTextPlanCost(
+  label = "Rencanakan naskah",
+  promptEngineerFrameCount = 0
+): CostEstimate {
+  const peCalls = Math.max(0, Math.floor(promptEngineerFrameCount));
+  const minCalls = 1 + peCalls;
+  const maxCalls = 2 + peCalls;
+  const minScore = calculateCostScore({ text: minCalls });
+  const maxScore = calculateCostScore({ text: maxCalls });
   return {
-    totalCalls: 1,
-    score,
-    label: `${label} · ${formatCostScore(score)} skor biaya`,
-    detail: `1 panggilan model teks JSON berbiaya rendah (skor biaya ${formatCostScore(score)})`,
+    totalCalls: minCalls,
+    score: minScore,
+    label: `${label} · ${minCalls}–${maxCalls} pgl teks (perkiraan ${formatCostScore(minScore)}–${formatCostScore(maxScore)})`,
+    detail:
+      peCalls > 0
+        ? `1 panggilan Penulis Cerita (+1 jika Kritikus mengulang hasil kosong) + ${peCalls} panggilan Prompt Engineer AI (1 per frame)`
+        : `1 panggilan AI teks utama (skor 0,2), atau 2 panggilan (0,4) jika Kritikus mengulang hasil kosong`,
     requiresConfirmation: false,
   };
 }
@@ -79,20 +89,21 @@ export function estimateStoryboardFramesCost(
 ): CostEstimate {
   const chars = Math.max(0, characterCount);
   const frames = Math.max(0, frameCount);
-  const total = chars + frames;
-  const score = calculateCostScore({ image: total });
+  const totalImages = chars + frames;
+  const textCalls = frames;
+  const score = calculateCostScore({ image: totalImages, text: textCalls });
   return {
-    totalCalls: total,
+    totalCalls: totalImages,
     score,
     label:
       chars > 0
-        ? `Buat ${chars} lembar karakter + ${frames} frame (~${total} panggilan · skor biaya ${formatCostScore(score)})`
-        : `Buat ${frames} frame (~${total} panggilan · skor biaya ${formatCostScore(score)})`,
+        ? `Buat ${chars} lembar karakter + ${frames} frame (+${textCalls} teks Prompt Engineer · skor ${formatCostScore(score)})`
+        : `Buat ${frames} frame (+${textCalls} teks Prompt Engineer · skor ${formatCostScore(score)})`,
     detail:
       chars > 0
-        ? `${chars} gambar karakter konsisten terlebih dahulu, lalu ${frames} gambar frame berkesinambungan`
-        : `${frames} gambar frame berkesinambungan`,
-    requiresConfirmation: total > 10,
+        ? `${chars} gambar karakter konsisten, lalu untuk tiap frame: 1 panggilan Prompt Engineer AI + ${frames} gambar frame`
+        : `Untuk tiap frame: ${textCalls} panggilan Prompt Engineer AI + ${frames} gambar frame berkesinambungan`,
+    requiresConfirmation: totalImages > 10,
   };
 }
 
@@ -126,7 +137,7 @@ export function estimateSeriesScriptCost(): CostEstimate {
   return {
     totalCalls: 1,
     score,
-    label: `Analisis naskah (~1 panggilan teks · skor biaya ${formatCostScore(score)})`,
+    label: `Analisis naskah · skor biaya ${formatCostScore(score)}`,
     detail: "Mengurai karakter, lokasi, episode, adegan, dan shot dari naskah",
     requiresConfirmation: false,
   };
@@ -152,7 +163,7 @@ export function estimateSeriesEpisodeCost(params: {
         total === 0
           ? "Rakit episode (0 panggilan AI baru · skor biaya 0)"
           : `Rencanakan → Buat → Rakit (~${imgs} gambar + ${vids} video AI · skor biaya ${formatCostScore(score)})`,
-      detail: `${imgs} gambar (lembar & frame awal) dan ${vids} klip Video AI berdialog`,
+      detail: `${imgs} gambar (lembar & frame awal) dan ${vids} klip Video AI`,
       requiresConfirmation: total > 10 || vids > 0,
       isHighCost: vids > 0,
     };
@@ -175,18 +186,20 @@ export function estimateSeriesEpisodeCost(params: {
 export function estimateComicCost(
   characterCount: number,
   pageCount: number,
+  panelCount = pageCount,
   highQuality = true
 ): CostEstimate {
   const chars = Math.max(0, characterCount);
   const pages = Math.max(0, pageCount);
-  const total = chars + pages;
+  const panels = Math.max(0, panelCount);
+  const total = chars + panels;
   const score = calculateCostScore({ image: total });
   const qualityNote = highQuality ? "Kualitas Tajam" : "Mode Hemat";
   return {
     totalCalls: total,
     score,
-    label: `Buat ${chars > 0 ? `${chars} lembar karakter + ` : ""}${pages} halaman komik (${qualityNote} · skor biaya ${formatCostScore(score)})`,
-    detail: `${total} panggilan gambar (${qualityNote}) dengan balon dialog yang bisa disunting`,
+    label: `Buat ${chars > 0 ? `${chars} lembar karakter + ` : ""}${pages} halaman komik (${panels} panel · ${qualityNote} · skor biaya ${formatCostScore(score)})`,
+    detail: `${chars > 0 ? `${chars} lembar karakter + ` : ""}${panels} panel pada ${pages} halaman (${qualityNote}) dengan balon dialog yang bisa disunting`,
     requiresConfirmation: total > 10,
   };
 }

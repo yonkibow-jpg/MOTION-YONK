@@ -1,5 +1,7 @@
 import { DIRECTOR_STYLES } from "../config/styles";
 import {
+  AI_VIDEO_DISABLED_MESSAGE,
+  AI_VIDEO_ENABLED,
   callAgentStep,
   generateImage,
   generateTts,
@@ -236,7 +238,7 @@ const ALL_TOOL_DECLARATIONS = [
   },
   {
     name: "auto_caption",
-    description: "Mentranskripsi jalur suara VOI menggunakan model audio Gemini untuk membuat caption otomatis.",
+    description: "Mentranskripsi jalur suara VOI menggunakan model transkripsi DeepInfra untuk membuat caption otomatis.",
     parameters: {
       type: "OBJECT",
       properties: {},
@@ -395,6 +397,7 @@ ${buildStateSummaryJson(proj)}`;
       contents: historyContents,
       systemInstruction,
       functionDeclarations,
+      agentId: "sutradara",
       signal: params.signal,
     });
 
@@ -624,6 +627,9 @@ ${buildStateSummaryJson(proj)}`;
           }
 
           case "generate_video": {
+            if (!AI_VIDEO_ENABLED) {
+              throw new Error(AI_VIDEO_DISABLED_MESSAGE);
+            }
             videoAiCount += 1;
             const rawPrompt = String(args.prompt || "");
             const styledPrompt = preset
@@ -869,7 +875,7 @@ ${buildStateSummaryJson(proj)}`;
               const tr = await transcribeAudioForCaptions({
                 audioBlob: stored.blob,
                 durationSec: vc.durationSec,
-                language: "Bahasa Indonesia",
+                language: video.transcriptionLanguage || "Indonesian",
                 signal: params.signal,
               });
               if (tr.timingMode === "estimated") {

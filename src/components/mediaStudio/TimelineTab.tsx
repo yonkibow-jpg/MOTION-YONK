@@ -1,5 +1,6 @@
 import { ChangeEvent, PointerEvent as ReactPointerEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AlertTriangle, Captions, Check, Download, Film, Loader2, Music, Pause, Play, Plus, Repeat, RotateCcw, Sparkles, Trash2, Upload, Volume2, VolumeX, X, XCircle } from "lucide-react";
+import { normalizeLanguageOption, SUPPORTED_LANGUAGES } from "../../config/languages";
 import { getErrorDetail, transcribeAudioForCaptions } from "../../lib/ai";
 import {
   CaptionBlock,
@@ -663,7 +664,7 @@ export function TimelineTab({
         const tr = await transcribeAudioForCaptions({
           audioBlob: blob,
           durationSec: vc.durationSec,
-          language: "Bahasa Indonesia",
+          language: normalizeLanguageOption(video.transcriptionLanguage),
         });
         if (tr.timingMode === "estimated") {
           timingMode = "estimated";
@@ -1540,6 +1541,24 @@ export function TimelineTab({
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
+              <select
+                aria-label="Bahasa transkripsi"
+                value={normalizeLanguageOption(video.transcriptionLanguage)}
+                onChange={(e) =>
+                  onUpdateVideo((v) => ({
+                    ...v,
+                    transcriptionLanguage: e.target.value,
+                  }))
+                }
+                className="rounded-lg bg-[#090B0F] border border-white/10 px-2.5 py-1.5 text-xs text-zinc-200 focus:outline-none focus:border-blue-500"
+              >
+                {SUPPORTED_LANGUAGES.map((lang) => (
+                  <option key={lang} value={lang}>
+                    {lang}
+                  </option>
+                ))}
+              </select>
+
               <button
                 type="button"
                 disabled={autoCaptioning}

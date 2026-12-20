@@ -66,6 +66,7 @@ export interface MediaStudioVideo {
   clips: MediaTimelineClip[];
   captions: CaptionBlock[];
   captionTimingMode?: "official" | "estimated";
+  transcriptionLanguage?: string;
   captionStyle: CaptionStyleId;
   defaultTransition: TransitionType;
   chatMessages: MediaChatMessage[];

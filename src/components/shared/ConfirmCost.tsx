@@ -55,7 +55,7 @@ export function ConfirmCost({
               className="text-base font-semibold text-zinc-50"
             >
               {isLimitExceeded
-                ? "Batas skor biaya sesi terlampaui"
+                ? "Batas skor biaya hari ini terlampaui"
                 : estimate.isHighCost
                 ? "Konfirmasi penggunaan model berbiaya tinggi"
                 : "Konfirmasi jumlah panggilan AI"}
@@ -68,8 +68,8 @@ export function ConfirmCost({
 
             {isLimitExceeded && limitCheck && limitCheck.limit !== null && (
               <div className="mt-3 rounded-xl bg-rose-500/15 border border-rose-500/35 px-3 py-2.5 text-xs text-rose-200 leading-relaxed">
-                Skor biaya sesi saat ini ({formatCostScore(limitCheck.currentScore)}) + estimasi langkah ini ({formatCostScore(limitCheck.estimateScore)}) ={" "}
-                <strong className="font-mono">{formatCostScore(limitCheck.projectedScore)}</strong>, melebihi batas sesi Anda ({formatCostScore(limitCheck.limit)}).
+                Skor biaya hari ini saat ini ({formatCostScore(limitCheck.currentScore)}) + estimasi langkah ini ({formatCostScore(limitCheck.estimateScore)}) ={" "}
+                <strong className="font-mono">{formatCostScore(limitCheck.projectedScore)}</strong>, melebihi batas Anda ({formatCostScore(limitCheck.limit)}).
               </div>
             )}
 

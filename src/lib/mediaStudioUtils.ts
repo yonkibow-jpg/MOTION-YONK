@@ -1,4 +1,5 @@
 import { CaptionBlock, pickRandomMotion } from "./assembler";
+import { DEFAULT_LANGUAGE, normalizeLanguageOption } from "../config/languages";
 import { measureAudioDuration } from "./audio";
 import { saveAssetBlob, saveProject } from "./store";
 import {
@@ -23,6 +24,7 @@ export function createEmptyVideo(name = "Video utama"): MediaStudioVideo {
     mode: "PLAN",
     clips: [],
     captions: [],
+    transcriptionLanguage: DEFAULT_LANGUAGE,
     captionStyle: "tiktok",
     defaultTransition: "dissolve",
     chatMessages: [],
@@ -140,6 +142,7 @@ export async function ingestMediaBlobToProject(
 export interface BridgeMediaPayload {
   title: string;
   aspectRatio: MediaStudioProject["aspectRatio"];
+  transcriptionLanguage?: string;
   clips: Array<{
     kind: "image" | "video" | "audio";
     blob: Blob;
@@ -157,6 +160,9 @@ export async function createMediaStudioProjectFromBridge(
     payload.aspectRatio
   );
   const video = project.videos[0];
+  if (payload.transcriptionLanguage) {
+    video.transcriptionLanguage = normalizeLanguageOption(payload.transcriptionLanguage);
+  }
   let vidCursor = 0;
 
   for (let i = 0; i < payload.clips.length; i++) {

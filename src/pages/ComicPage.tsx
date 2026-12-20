@@ -19,12 +19,39 @@ import {
   Upload,
 } from "lucide-react";
 import { StepHeader } from "../components/shared/StepHeader";
+import { ScriptUploadButton } from "../components/shared/ScriptUploadButton";
 import { StylePicker } from "../components/shared/StylePicker";
 import { ProgressList } from "../components/shared/ProgressList";
 import { ConfirmCost } from "../components/shared/ConfirmCost";
 import { BlobImage } from "../components/shared/BlobMedia";
+import {
+  AgentPlanSummaryCard,
+  PromptPreviewPanel,
+} from "../components/shared/AgentInspector";
+import {
+  DEFAULT_LANGUAGE,
+  normalizeLanguageOption,
+  SUPPORTED_LANGUAGES,
+} from "../config/languages";
 import { COMIC_STYLES } from "../config/styles";
-import { generateImage, generateJsonText, getErrorDetail, ReferenceImageInput } from "../lib/ai";
+import { generateImage, getErrorAgentId, getErrorDetail, isDeepInfraError, ReferenceImageInput } from "../lib/ai";
+import { AgentId } from "../config/agentModels";
+import { DEEPINFRA_MISSING_KEY_MESSAGE } from "../config/deepinfra";
+import { useImageProviderStatus } from "../lib/imageProvider";
+import { DeepInfraMissingKeyNotice } from "../components/shared/DeepInfraFallbackBanner";
+import {
+  AgentCriticReport,
+  AgentStoryBible,
+  AgentTempo,
+  ConsistencyGuardAgent,
+  CostGuardAgent,
+  PromptEngineerAgent,
+  QualityCriticAgent,
+  loadSharedStoryBible,
+  pickExpectedCharacterTraits,
+  runComicAgentsPlan,
+  saveSharedStoryBible,
+} from "../lib/agents";
 import {
   checkSessionCostLimit,
   CostEstimate,
@@ -32,10 +59,11 @@ import {
   estimateTextPlanCost,
   SessionCostLimitCheck,
 } from "../lib/cost";
+import { BridgeMediaPayload } from "../lib/mediaStudioUtils";
 import { QueueItemState, QueueTask, runQueue } from "../lib/queue";
+import { calculateCostScore, formatCostScore } from "../lib/usage";
 import {
   addToLibrary,
-  deleteProject,
   getAsset,
   getLatestProjectByTool,
   saveAssetBlob,
@@ -83,21 +111,62 @@ interface ComicProjectState {
   pageCount: number;
   highQuality?: boolean;
   language: string;
+  visualDirection?: string;
+  useSharedBible?: boolean;
   readingDirection: ReadingDirection;
   title: string;
   location: string;
   lighting: string;
   characters: CharacterEntry[];
   pages: ComicPageData[];
+  criticReport?: AgentCriticReport | null;
+  savedLibrarySignature?: string;
 }
 
-const LANGUAGES = [
-  "Bahasa Indonesia",
-  "English",
-  "日本語 (Jepang)",
-  "한국어 (Korea)",
-  "Español",
-];
+function computeComicSignature(s: ComicProjectState): string {
+  return JSON.stringify({
+    title: s.title,
+    styleId: s.styleId,
+    format: s.format,
+    readingDirection: s.readingDirection,
+    pages: s.pages.map((pg) => ({
+      layoutId: pg.layoutId,
+      panels: pg.panels.map((pn) => ({
+        img: pn.imageAssetId || "",
+        bubbles: pn.bubbles,
+      })),
+    })),
+  });
+}
+
+const COMIC_PAGE_OPTIONS = [1, 2, 4, 6, 8, 12, 16, 24] as const;
+
+function normalizeComicPageCount(raw: unknown): number {
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n <= 0) return 8;
+  let closest: number = COMIC_PAGE_OPTIONS[0];
+  let bestDiff = Math.abs(n - closest);
+  for (const opt of COMIC_PAGE_OPTIONS) {
+    const diff = Math.abs(n - opt);
+    if (diff < bestDiff) {
+      bestDiff = diff;
+      closest = opt;
+    }
+  }
+  return closest;
+}
+
+function normalizeComicFormat(raw: unknown): ComicFormat {
+  if (raw === "2:3" || raw === "3:4" || raw === "9:16" || raw === "1:1") {
+    return raw;
+  }
+  if (raw === "A5") return "3:4";
+  return "2:3";
+}
+
+function normalizeComicStyleId(raw?: string): string {
+  return COMIC_STYLES.some((s) => s.id === raw) ? (raw as string) : COMIC_STYLES[0].id;
+}
 
 function createDefaultComic(): ComicProjectState {
   return {
@@ -109,32 +178,34 @@ function createDefaultComic(): ComicProjectState {
     format: "2:3",
     pageCount: 8,
     highQuality: true,
-    language: "Bahasa Indonesia",
+    language: DEFAULT_LANGUAGE,
+    visualDirection: "",
+    useSharedBible: true,
     readingDirection: "rtl",
     title: "Bab 1: Komik Baru",
     location: "",
     lighting: "",
     characters: [],
     pages: [],
+    criticReport: null,
   };
 }
 
 interface ComicPageProps {
-  onSendToMediaStudio?: (payload: {
-    title: string;
-    aspectRatio: "9:16" | "16:9" | "1:1" | "4:5" | "4:3";
-    clips: Array<{ kind: "image"; blob: Blob; durationSec: number; name: string }>;
-  }) => Promise<void>;
+  onBackToHub?: () => void;
+  onSendToMediaStudio?: (payload: BridgeMediaPayload) => Promise<void>;
 }
 
-export function ComicPage({ onSendToMediaStudio }: ComicPageProps) {
+export function ComicPage({ onBackToHub, onSendToMediaStudio }: ComicPageProps) {
   const [state, setState] = useState<ComicProjectState>(createDefaultComic);
   const [hydrated, setHydrated] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
 
+  const [uploadError, setUploadError] = useState("");
   const [planning, setPlanning] = useState(false);
   const [planError, setPlanError] = useState("");
   const [planErrorDetail, setPlanErrorDetail] = useState("");
+  const [planErrorAgentId, setPlanErrorAgentId] = useState<AgentId | null>(null);
   const [fallbackModelNotice, setFallbackModelNotice] = useState("");
 
   const [activePageIdx, setActivePageIdx] = useState(0);
@@ -147,6 +218,8 @@ export function ComicPage({ onSendToMediaStudio }: ComicPageProps) {
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [pendingEstimate, setPendingEstimate] = useState<CostEstimate | null>(null);
   const [pendingLimitCheck, setPendingLimitCheck] = useState<SessionCostLimitCheck | null>(null);
+  const [pendingOnlyMissing, setPendingOnlyMissing] = useState(true);
+  const imageProviderStatus = useImageProviderStatus();
   const [queueItems, setQueueItems] = useState<QueueItemState[]>([]);
   const [isGenerating, setIsGenerating] = useState(false);
   const [genError, setGenError] = useState("");
@@ -159,7 +232,13 @@ export function ComicPage({ onSendToMediaStudio }: ComicPageProps) {
   const [exporting, setExporting] = useState<string | null>(null);
   const [exportError, setExportError] = useState("");
   const [missingFonts, setMissingFonts] = useState<string[]>([]);
-  const [savedLibNotice, setSavedLibNotice] = useState(false);
+  const [sharedSyncedNotice, setSharedSyncedNotice] = useState("");
+  const [sharedBibleRev, setSharedBibleRev] = useState(0);
+  const [pendingPlaceholderExport, setPendingPlaceholderExport] = useState<{
+    type: "pdf" | "cbz" | "png" | "library";
+    missing: number;
+    total: number;
+  } | null>(null);
 
   // Dragging bubble / resize / tail pointer
   const dragRef = useRef<{
@@ -185,7 +264,16 @@ export function ComicPage({ onSendToMediaStudio }: ComicPageProps) {
       const saved = await getLatestProjectByTool<ComicProjectState>("comic");
       if (!active) return;
       if (saved?.data) {
-        setState(saved.data);
+        setState({
+          ...saved.data,
+          styleId: normalizeComicStyleId(saved.data.styleId),
+          format: normalizeComicFormat(saved.data.format),
+          pageCount: normalizeComicPageCount(saved.data.pageCount),
+          language: normalizeLanguageOption(saved.data.language),
+          visualDirection: saved.data.visualDirection ?? "",
+          useSharedBible: saved.data.useSharedBible ?? true,
+          criticReport: saved.data.criticReport ?? null,
+        });
       }
       setHydrated(true);
     }
@@ -236,25 +324,26 @@ export function ComicPage({ onSendToMediaStudio }: ComicPageProps) {
     }));
   };
 
-  const handleUploadScript = async (e: ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    const txt = await file.text();
-    setState((p) => ({ ...p, ideaOrScript: txt, tab: "script" }));
-    e.target.value = "";
-  };
-
   const handleResetProject = async () => {
     abortRef.current?.abort();
-    await deleteProject(state.id).catch(() => {});
+    const fresh = createDefaultComic();
     setQueueItems([]);
+    setUploadError("");
     setPlanError("");
     setPlanErrorDetail("");
+    setPlanErrorAgentId(null);
     setFallbackModelNotice("");
     setGenError("");
     setActivePageIdx(0);
     setSelectedBubbleRef(null);
-    setState(createDefaultComic());
+    setState(fresh);
+    await saveProject({
+      id: fresh.id,
+      tool: "comic",
+      title: fresh.title,
+      updatedAt: Date.now(),
+      data: fresh,
+    }).catch(() => {});
   };
 
   const handleWriteChapter = async () => {
@@ -269,133 +358,61 @@ export function ComicPage({ onSendToMediaStudio }: ComicPageProps) {
 
     setPlanError("");
     setPlanErrorDetail("");
+    setPlanErrorAgentId(null);
     setFallbackModelNotice("");
+    setSharedSyncedNotice("");
     setPlanning(true);
 
     try {
-      const layoutIds = COMIC_LAYOUTS.map((l) => `${l.id} (${l.panelCount} panel)`).join(", ");
-      const schema = {
-        type: "OBJECT",
-        properties: {
-          title: { type: "STRING" },
-          location: { type: "STRING" },
-          lighting: { type: "STRING" },
-          characters: {
-            type: "ARRAY",
-            items: {
-              type: "OBJECT",
-              properties: {
-                name: { type: "STRING" },
-                face: { type: "STRING" },
-                hair: { type: "STRING" },
-                age: { type: "STRING" },
-                outfit: { type: "STRING" },
-                signatureColors: { type: "STRING" },
-              },
-              required: ["name", "face", "hair", "age", "outfit", "signatureColors"],
-            },
-          },
-          pages: {
-            type: "ARRAY",
-            items: {
-              type: "OBJECT",
-              properties: {
-                layoutId: { type: "STRING" },
-                panels: {
-                  type: "ARRAY",
-                  items: {
-                    type: "OBJECT",
-                    properties: {
-                      imagePrompt: { type: "STRING" },
-                      cameraAngle: { type: "STRING" },
-                      dialogs: {
-                        type: "ARRAY",
-                        items: {
-                          type: "OBJECT",
-                          properties: {
-                            speaker: { type: "STRING" },
-                            text: { type: "STRING" },
-                            type: { type: "STRING" },
-                          },
-                          required: ["speaker", "text", "type"],
-                        },
-                      },
-                      sfxText: { type: "STRING" },
-                    },
-                    required: ["imagePrompt", "cameraAngle", "dialogs"],
-                  },
-                },
-              },
-              required: ["layoutId", "panels"],
-            },
-          },
-        },
-        required: ["title", "location", "lighting", "characters", "pages"],
-      };
+      const layoutDescriptions = COMIC_LAYOUTS.map(
+        (l) => `${l.id} (${l.panelCount} panel)`
+      ).join(", ");
+      const layoutCounts = Object.fromEntries(
+        COMIC_LAYOUTS.map((l) => [l.id, l.panelCount])
+      );
+      const sharedBible =
+        state.useSharedBible !== false ? loadSharedStoryBible() : null;
 
-      const systemInstruction = `Kamu adalah penulis skenario dan sutradara komik profesional.
-Buat rencana bab komik tepat ${state.pageCount} halaman dengan gaya "${selectedStyle.name}".
-Bahasa dialog, narasi, dan judul bab: ${state.language}.
-1. Buat "characters" (buku karakter yang konsisten: wajah, rambut, usia, pakaian, warna ciri khas dalam Bahasa Inggris agar akurat untuk model gambar), ditambah "location" dan "lighting".
-2. Untuk setiap halaman, pilih "layoutId" dari daftar persis berikut: ${layoutIds}.
-3. Jumlah item di "panels" pada tiap halaman WAJIB sama dengan jumlah panel dari layoutId yang dipilih (2 hingga 6 panel).
-4. Untuk setiap panel:
-   - "imagePrompt": deskripsi visual detail dalam Bahasa Inggris (pose, ekspresi, aksi, latar belakang), TANPA balon kata atau huruf.
-   - "cameraAngle": sudut kamera (misal Close-up, Wide shot, Low angle).
-   - "dialogs": 0 sampai 3 dialog ringkas (masing-masing maksimal 12 kata) dengan "speaker", "text" (dalam ${state.language}), dan "type" bernilai "speech" (bicara), "thought" (pikiran), atau "narration" (narasi).
-   - "sfxText": opsional teks efek suara singkat (misal "BAM!", "WHOSH!", "BRAK!").`;
-
-      const userPrompt =
-        state.tab === "idea"
-          ? `Ide cerita komik (${state.pageCount} halaman):\n${state.ideaOrScript.trim()}`
-          : `Naskah cerita komik untuk diadaptasi menjadi ${state.pageCount} halaman:\n${state.ideaOrScript.trim()}`;
-
-      const result = await generateJsonText<{
-        title?: string;
-        location?: string;
-        lighting?: string;
-        characters?: Array<Partial<Omit<CharacterEntry, "id">>>;
-        pages?: Array<{
-          layoutId?: string;
-          panels?: Array<{
-            imagePrompt?: string;
-            cameraAngle?: string;
-            dialogs?: Array<{ speaker?: string; text?: string; type?: string }>;
-            sfxText?: string;
-          }>;
-        }>;
-      }>({
-        prompt: userPrompt,
-        systemInstruction,
-        responseSchema: schema,
-        requiredKeys: ["characters", "pages"],
+      const plan = await runComicAgentsPlan({
+        tab: state.tab,
+        ideaOrScript: state.ideaOrScript,
+        pageCount: state.pageCount,
+        styleName: selectedStyle.name,
+        styleSentence: selectedStyle.styleSentence,
+        format: state.format,
+        language: state.language,
+        visualDirection: state.visualDirection,
+        layoutDescriptions,
+        layoutCounts,
+        fallbackLayoutId: COMIC_LAYOUTS[0].id,
+        sharedBible,
         onFallbackModelUsed: ({ modelUsed }) => {
           setFallbackModelNotice(`Memakai model cadangan: ${modelUsed}`);
         },
       });
 
-      const characters: CharacterEntry[] = (result?.characters ?? []).map((c) => ({
-        id: `ch_${crypto.randomUUID()}`,
-        name: c?.name || "Tokoh",
-        face: c?.face || "",
-        hair: c?.hair || "",
-        age: c?.age || "",
-        outfit: c?.outfit || "",
-        signatureColors: c?.signatureColors || "",
+      const characters: CharacterEntry[] = plan.bible.characters.map((c) => ({
+        id: c.id || `ch_${crypto.randomUUID()}`,
+        name: c.name,
+        face: c.face,
+        hair: c.hair,
+        age: c.age,
+        outfit: c.outfit,
+        signatureColors: c.signatureColors,
       }));
 
-      const pages: ComicPageData[] = (result?.pages ?? []).map((pg) => {
-        const layout = getLayoutById(pg?.layoutId || "");
+      const pages: ComicPageData[] = plan.pages.map((pg) => {
+        const layout = getLayoutById(pg.layoutId);
         const panels: ComicPanel[] = Array.from({ length: layout.panelCount }).map(
           (_, pIdx) => {
-            const rawPanel = pg?.panels?.[pIdx];
+            const rawPanel = pg.panels[pIdx];
             const bubbles: ComicBubble[] = [];
 
             (rawPanel?.dialogs ?? []).slice(0, 3).forEach((dlg, dIdx) => {
               const normType: BubbleType =
-                dlg?.type === "thought" || dlg?.type === "pikiran"
+                dlg.type === "thought"
                   ? "thought"
-                  : dlg?.type === "narration" || dlg?.type === "narasi"
+                  : dlg.type === "narration"
                   ? "narration"
                   : "speech";
               const x = normType === "narration" ? 5 : dIdx % 2 === 0 ? 6 : 48;
@@ -403,8 +420,8 @@ Bahasa dialog, narasi, dan judul bab: ${state.language}.
               bubbles.push({
                 id: `bb_${crypto.randomUUID()}`,
                 type: normType,
-                speaker: dlg?.speaker || "",
-                text: dlg?.text || "",
+                speaker: dlg.speaker || "",
+                text: dlg.text || "",
                 x,
                 y: Math.min(68, y),
                 w: normType === "narration" ? 88 : 44,
@@ -431,8 +448,10 @@ Bahasa dialog, narasi, dan judul bab: ${state.language}.
 
             return {
               id: `pn_${crypto.randomUUID()}`,
-              imagePrompt: rawPanel?.imagePrompt || "Dynamic character scene",
+              imagePrompt: rawPanel?.imagePrompt ?? "",
               cameraAngle: rawPanel?.cameraAngle || "Medium shot",
+              tempo: rawPanel?.tempo ?? "sedang",
+              poseAndExpression: rawPanel?.poseAndExpression || "",
               bubbles,
             };
           }
@@ -455,17 +474,19 @@ Bahasa dialog, narasi, dan judul bab: ${state.language}.
       setState((prev) => ({
         ...prev,
         step: 2,
-        title: result?.title || "Bab 1",
-        location: result?.location || "",
-        lighting: result?.lighting || "",
+        title: plan.title || "Bab 1",
+        location: plan.bible.location || "",
+        lighting: plan.bible.lighting || "",
         characters,
         pages,
+        criticReport: plan.criticReport,
       }));
     } catch (err) {
       setPlanError(
         err instanceof Error ? err.message : "Gagal menyusun bab komik."
       );
       setPlanErrorDetail(getErrorDetail(err));
+      setPlanErrorAgentId(isDeepInfraError(err) ? getErrorAgentId(err) ?? "penulis_cerita" : null);
     } finally {
       setPlanning(false);
     }
@@ -473,13 +494,112 @@ Bahasa dialog, narasi, dan judul bab: ${state.language}.
 
   const isHighQuality = state.highQuality !== false;
 
+  const buildComicBibleFromState = (chars: CharacterEntry[] = state.characters): AgentStoryBible => ({
+    title: state.title.trim() || "Komik",
+    location: state.location.trim(),
+    lighting: state.lighting.trim(),
+    characters: chars.map((c) => ({
+      id: c.id,
+      name: c.name,
+      face: c.face,
+      hair: c.hair,
+      age: c.age,
+      outfit: c.outfit,
+      signatureColors: c.signatureColors,
+    })),
+    sourceTool: "comic",
+    updatedAt: Date.now(),
+  });
+
+  const buildPanelPromptBundle = (
+    panel: ComicPanel,
+    aspectRatio: string,
+    chars: CharacterEntry[] = state.characters,
+    options?: { forceRebuild?: boolean }
+  ) => {
+    const bible = buildComicBibleFromState(chars);
+    const bubbleTexts = panel.bubbles
+      .filter((b) => b.type !== "sfx")
+      .map((b) => `${b.speaker} ${b.text}`);
+    const relevantChars = ConsistencyGuardAgent.detectRelevantCharacters(bible, [
+      panel.imagePrompt,
+      panel.poseAndExpression,
+      ...bubbleTexts,
+    ]);
+    return PromptEngineerAgent.buildBundle({
+      mode: "comic-panel",
+      subjectAndAction: panel.imagePrompt,
+      compositionOrCamera: panel.cameraAngle,
+      tempo: panel.tempo ?? "sedang",
+      poseAndExpression: panel.poseAndExpression,
+      styleSentence: selectedStyle.styleSentence,
+      aspectRatio,
+      visualDirection: state.visualDirection,
+      bible,
+      projectLighting: state.lighting,
+      focusCharacterNames: relevantChars,
+      dialogueForVideo: panel.bubbles
+        .filter((b) => b.type !== "sfx")
+        .map((b) => b.text)
+        .join(" "),
+      language: state.language,
+      customImagePrompt: options?.forceRebuild ? undefined : panel.customImagePrompt,
+    });
+  };
+
+  const evaluateComicCritic = (snap: ComicProjectState = state): AgentCriticReport => {
+    const style = COMIC_STYLES.find((s) => s.id === snap.styleId) ?? COMIC_STYLES[0];
+    const bible = buildComicBibleFromState(snap.characters);
+    const isWeb = snap.styleId === "webtoon";
+    const items = snap.pages.flatMap((pg, pgIdx) => {
+      const layout = getLayoutById(pg.layoutId);
+      const order = getOrderedPanelIndices(layout, snap.readingDirection);
+      return pg.panels.map((pn, slotIdx) => {
+        const rect = layout.rects[order[slotIdx] ?? slotIdx] ?? layout.rects[0];
+        const ratio = isWeb ? "4:3" : rect.aspectRatio;
+        const bundle = buildPanelPromptBundle(pn, ratio, snap.characters);
+        const speechBubbles = pn.bubbles.filter((b) => b.type !== "sfx");
+        const relevantChars = ConsistencyGuardAgent.detectRelevantCharacters(bible, [
+          pn.imagePrompt,
+          pn.poseAndExpression,
+          ...speechBubbles.map((b) => `${b.speaker} ${b.text}`),
+        ]);
+        return {
+          label: `Hal ${pgIdx + 1} · Panel ${slotIdx + 1}`,
+          scenePrompt: pn.imagePrompt,
+          imagePrompt: bundle.imagePrompt,
+          styleSentence: style.styleSentence,
+          aspectRatio: ratio,
+          requireNoTextRule: true,
+          expectedCharacterNames: relevantChars,
+          expectedCharacterTraits: pickExpectedCharacterTraits(bible, relevantChars),
+          dialogs: speechBubbles.map((b) => b.text),
+          maxDialogWords: 12,
+        };
+      });
+    });
+    return QualityCriticAgent.evaluatePlan({
+      items,
+      priorReport: snap.criticReport,
+    });
+  };
+
   const generateCharacterSheet = async (
     char: CharacterEntry,
     signal?: AbortSignal
   ): Promise<string> => {
-    const prompt = `Comic character turnaround reference sheet on clean plain neutral background, front face and full-body standing view. Name: ${char.name}. Face: ${char.face}. Hair: ${char.hair}. Age: ${char.age}. Outfit: ${char.outfit}. Signature colors: ${char.signatureColors}. Style: ${selectedStyle.styleSentence}`;
+    const bundle = PromptEngineerAgent.buildBundle({
+      mode: "character-sheet",
+      subjectAndAction: `${char.name}, face: ${char.face}, hair: ${char.hair}, age: ${char.age}, outfit: ${char.outfit}, signature colors: ${char.signatureColors}`,
+      styleSentence: selectedStyle.styleSentence,
+      aspectRatio: "16:9",
+      visualDirection: state.visualDirection,
+      bible: buildComicBibleFromState(),
+      projectLighting: state.lighting,
+      focusCharacterNames: [char.name],
+    });
     const { blob } = await generateImage({
-      prompt,
+      prompt: bundle.imagePrompt,
       aspectRatio: "16:9",
       highQuality: isHighQuality,
       signal,
@@ -503,23 +623,10 @@ Bahasa dialog, narasi, dan judul bab: ${state.language}.
       }
     }
 
-    const charBible = chars
-      .map(
-        (c) =>
-          `${c.name}: face (${c.face}), hair (${c.hair}), age (${c.age}), outfit (${c.outfit}), colors (${c.signatureColors})`
-      )
-      .join("; ");
-
-    const prompt = `Comic panel artwork WITHOUT ANY TEXT.
-Characters: ${charBible}.
-Location: ${state.location}. Lighting: ${state.lighting}.
-Camera angle: ${panel.cameraAngle}.
-Scene visual: ${panel.imagePrompt}.
-CRITICAL RULE: Do NOT draw speech bubbles, captions, sound effect words, letters, or numbers anywhere in the image. Pure artwork only.
-Style: ${selectedStyle.styleSentence}`;
+    const bundle = buildPanelPromptBundle(panel, aspectRatio, chars, { forceRebuild: true });
 
     const { blob } = await generateImage({
-      prompt,
+      prompt: bundle.imagePrompt,
       aspectRatio,
       referenceImages: refs,
       highQuality: isHighQuality,
@@ -530,27 +637,46 @@ Style: ${selectedStyle.styleSentence}`;
 
   const countMissingOrTotal = () => {
     const missingChars = state.characters.filter((c) => !c.sheetAssetId).length;
+    const totalPages = state.pages.length;
+    const pagesWithMissing = state.pages.filter((pg) =>
+      pg.panels.some((pn) => !pn.imageAssetId)
+    ).length;
     const totalPanels = state.pages.reduce((acc, p) => acc + p.panels.length, 0);
     const missingPanels = state.pages.reduce(
       (acc, p) => acc + p.panels.filter((pn) => !pn.imageAssetId).length,
       0
     );
+    const hasAnyMissing = missingChars > 0 || missingPanels > 0;
     return {
-      chars: missingChars > 0 ? missingChars : state.characters.length,
-      panels: missingPanels > 0 ? missingPanels : totalPanels,
+      chars: hasAnyMissing ? missingChars : state.characters.length,
+      pages: hasAnyMissing ? pagesWithMissing : totalPages,
+      panels: hasAnyMissing ? missingPanels : totalPanels,
+      onlyMissing: hasAnyMissing,
     };
   };
 
   const handleRequestGenerateAll = async () => {
-    const { chars, panels } = countMissingOrTotal();
-    const est = estimateComicCost(chars, panels, isHighQuality);
+    if (imageProviderStatus.missingDeepInfraKey) {
+      setGenError(DEEPINFRA_MISSING_KEY_MESSAGE);
+      return;
+    }
+    const criticCheck = evaluateComicCritic();
+    if (!criticCheck.passed) {
+      setGenError(
+        `Ditolak Kritikus: ${criticCheck.issues[0] || criticCheck.summary}`
+      );
+      return;
+    }
+    const { chars, pages, panels, onlyMissing } = countMissingOrTotal();
+    const est = estimateComicCost(chars, pages, panels, isHighQuality);
     const limitCheck = await checkSessionCostLimit(est.score);
     setPendingEstimate(est);
     setPendingLimitCheck(limitCheck);
+    setPendingOnlyMissing(onlyMissing);
     if (est.requiresConfirmation || limitCheck.exceeded) {
       setConfirmOpen(true);
     } else {
-      executeGenerateAll(true);
+      executeGenerateAll(onlyMissing);
     }
   };
 
@@ -566,38 +692,118 @@ Style: ${selectedStyle.styleSentence}`;
 
     const workingChars = state.characters.map((c) => ({ ...c }));
 
-    try {
-      const charTasks: QueueTask<void>[] = [];
-      for (const ch of workingChars) {
-        const taskId = `char:${ch.id}`;
-        const runIt = retryTaskIds ? retryTaskIds.has(taskId) : !onlyMissing || !ch.sheetAssetId;
+    const charTasks: QueueTask<void>[] = [];
+    for (const ch of workingChars) {
+      const taskId = `char:${ch.id}`;
+      const runIt = retryTaskIds ? retryTaskIds.has(taskId) : !onlyMissing || !ch.sheetAssetId;
+      if (runIt) {
+        charTasks.push({
+          id: taskId,
+          label: `Lembar karakter: ${ch.name}`,
+          taskKind: "image",
+          noRetryOn429: true,
+          run: async (sig) => {
+            const assetId = await generateCharacterSheet(ch, sig);
+            ch.sheetAssetId = assetId;
+            setState((p) => ({
+              ...p,
+              characters: p.characters.map((item) =>
+                item.id === ch.id ? { ...item, sheetAssetId: assetId } : item
+              ),
+            }));
+          },
+        });
+      }
+    }
+
+    const panelTasks: QueueTask<void>[] = [];
+    for (let pgIdx = 0; pgIdx < state.pages.length; pgIdx++) {
+      const pg = state.pages[pgIdx];
+      const layout = getLayoutById(pg.layoutId);
+      const order = getOrderedPanelIndices(layout, state.readingDirection);
+
+      for (let slotIdx = 0; slotIdx < pg.panels.length; slotIdx++) {
+        const pn = pg.panels[slotIdx];
+        const taskId = `panel:${pg.id}:${pn.id}`;
+        const runIt = retryTaskIds ? retryTaskIds.has(taskId) : !onlyMissing || !pn.imageAssetId;
         if (runIt) {
-          charTasks.push({
+          const rect = layout.rects[order[slotIdx] ?? slotIdx] ?? layout.rects[0];
+          const panelRatio = isWebtoon ? "4:3" : rect.aspectRatio;
+          panelTasks.push({
             id: taskId,
-            label: `Lembar karakter: ${ch.name}`,
+            label: `Halaman ${pgIdx + 1} · Panel ${slotIdx + 1}`,
+            taskKind: "image",
+            noRetryOn429: true,
             run: async (sig) => {
-              const assetId = await generateCharacterSheet(ch, sig);
-              ch.sheetAssetId = assetId;
+              const assetId = await generatePanelArtwork(
+                pn,
+                panelRatio,
+                workingChars,
+                sig
+              );
               setState((p) => ({
                 ...p,
-                characters: p.characters.map((item) =>
-                  item.id === ch.id ? { ...item, sheetAssetId: assetId } : item
+                pages: p.pages.map((page) =>
+                  page.id === pg.id
+                    ? {
+                        ...page,
+                        panels: page.panels.map((item) =>
+                          item.id === pn.id ? { ...item, imageAssetId: assetId } : item
+                        ),
+                      }
+                    : page
                 ),
               }));
             },
           });
         }
       }
+    }
 
+    const combinedStates: QueueItemState[] = [
+      ...charTasks.map((t) => ({ id: t.id, label: t.label, status: "waiting" as const, attempt: 0 })),
+      ...panelTasks.map((t) => ({ id: t.id, label: t.label, status: "waiting" as const, attempt: 0 })),
+    ];
+    if (combinedStates.length > 0) {
+      setQueueItems(combinedStates.map((s) => ({ ...s })));
+    }
+    const mergePhaseStates = (phaseItems: QueueItemState[]) => {
+      const byId = new Map(phaseItems.map((it) => [it.id, it]));
+      for (let idx = 0; idx < combinedStates.length; idx++) {
+        const updated = byId.get(combinedStates[idx].id);
+        if (updated) combinedStates[idx] = { ...updated };
+      }
+      setQueueItems(combinedStates.map((s) => ({ ...s })));
+    };
+
+    try {
       if (charTasks.length > 0) {
         const res1 = await runQueue(charTasks, {
           concurrency: 2,
           maxRetries: 3,
+          stopOnQuota: true,
           signal: controller.signal,
-          onStateChange: (items) => setQueueItems(items),
+          onStateChange: mergePhaseStates,
         });
         if (res1.cancelled) {
+          for (const s of combinedStates) {
+            if (s.status === "waiting" || s.status === "running") s.status = "cancelled";
+          }
+          setQueueItems(combinedStates.map((s) => ({ ...s })));
           setGenError("Pembuatan karakter dibatalkan.");
+          return;
+        }
+        if (res1.quotaStopped) {
+          for (const s of combinedStates) {
+            if (s.status === "waiting") {
+              s.status = "cancelled";
+              s.error = "Dihentikan otomatis: kuota gambar habis.";
+            }
+          }
+          setQueueItems(combinedStates.map((s) => ({ ...s })));
+          setGenError(
+            res1.quotaMessage || CostGuardAgent.friendlyQuotaStopMessage("image")
+          );
           return;
         }
         if (res1.errors.size > 0) {
@@ -606,59 +812,24 @@ Style: ${selectedStyle.styleSentence}`;
         }
       }
 
-      const panelTasks: QueueTask<void>[] = [];
-      for (let pgIdx = 0; pgIdx < state.pages.length; pgIdx++) {
-        const pg = state.pages[pgIdx];
-        const layout = getLayoutById(pg.layoutId);
-        const order = getOrderedPanelIndices(layout, state.readingDirection);
-
-        for (let slotIdx = 0; slotIdx < pg.panels.length; slotIdx++) {
-          const pn = pg.panels[slotIdx];
-          const taskId = `panel:${pg.id}:${pn.id}`;
-          const runIt = retryTaskIds ? retryTaskIds.has(taskId) : !onlyMissing || !pn.imageAssetId;
-          if (runIt) {
-            const rect = layout.rects[order[slotIdx] ?? slotIdx] ?? layout.rects[0];
-            const panelRatio = isWebtoon ? "4:3" : rect.aspectRatio;
-            panelTasks.push({
-              id: taskId,
-              label: `Halaman ${pgIdx + 1} · Panel ${slotIdx + 1}`,
-              run: async (sig) => {
-                const assetId = await generatePanelArtwork(
-                  pn,
-                  panelRatio,
-                  workingChars,
-                  sig
-                );
-                setState((p) => ({
-                  ...p,
-                  pages: p.pages.map((page) =>
-                    page.id === pg.id
-                      ? {
-                          ...page,
-                          panels: page.panels.map((item) =>
-                            item.id === pn.id ? { ...item, imageAssetId: assetId } : item
-                          ),
-                        }
-                      : page
-                  ),
-                }));
-              },
-            });
-          }
-        }
-      }
-
       if (panelTasks.length > 0) {
         const res2 = await runQueue(panelTasks, {
           concurrency: 2,
           maxRetries: 3,
+          stopOnQuota: true,
           signal: controller.signal,
-          onStateChange: (items) => setQueueItems(items),
+          onStateChange: mergePhaseStates,
         });
         if (res2.cancelled) {
           setGenError("Pembuatan panel dibatalkan.");
+        } else if (res2.quotaStopped) {
+          setGenError(
+            res2.quotaMessage || CostGuardAgent.friendlyQuotaStopMessage("image")
+          );
         } else if (res2.errors.size > 0) {
-          setGenError(`${res2.errors.size} panel gagal dibuat. Klik Coba lagi.`);
+          setGenError(
+            `${res2.errors.size} panel gagal dibuat. Klik Coba lagi.`
+          );
         }
       }
     } finally {
@@ -680,7 +851,13 @@ Style: ${selectedStyle.styleSentence}`;
         ),
       }));
     } catch (err) {
-      setGenError(err instanceof Error ? err.message : "Gagal membuat ulang karakter.");
+      setGenError(
+        CostGuardAgent.isQuotaExhaustedError(err)
+          ? CostGuardAgent.friendlyQuotaStopMessage("image")
+          : err instanceof Error
+          ? err.message
+          : "Gagal membuat ulang karakter."
+      );
     } finally {
       setRegeneratingCharId(null);
     }
@@ -711,12 +888,40 @@ Style: ${selectedStyle.styleSentence}`;
     const order = getOrderedPanelIndices(layout, state.readingDirection);
     const rect = layout.rects[order[slotIdx] ?? slotIdx] ?? layout.rects[0];
     const ratio = isWebtoon ? "4:3" : rect.aspectRatio;
+    const targetPanel = pg.panels[slotIdx];
+    const bundle = buildPanelPromptBundle(targetPanel, ratio, state.characters, { forceRebuild: true });
+    const bible = buildComicBibleFromState();
+    const relevantChars = ConsistencyGuardAgent.detectRelevantCharacters(bible, [
+      targetPanel.imagePrompt,
+      targetPanel.poseAndExpression,
+      ...targetPanel.bubbles.filter((b) => b.type !== "sfx").map((b) => `${b.speaker} ${b.text}`),
+    ]);
+    const panelCritic = QualityCriticAgent.evaluatePlan({
+      items: [
+        {
+          label: `Panel #${slotIdx + 1}`,
+          scenePrompt: targetPanel.imagePrompt,
+          imagePrompt: bundle.imagePrompt,
+          styleSentence: selectedStyle.styleSentence,
+          aspectRatio: ratio,
+          requireNoTextRule: true,
+          expectedCharacterNames: relevantChars,
+          expectedCharacterTraits: pickExpectedCharacterTraits(bible, relevantChars),
+        },
+      ],
+    });
+    if (!panelCritic.passed) {
+      setGenError(
+        `Ditolak Kritikus: ${panelCritic.issues[0] || panelCritic.summary}`
+      );
+      return;
+    }
 
     setRegeneratingPanelId(panelId);
     setGenError("");
     try {
       const assetId = await generatePanelArtwork(
-        pg.panels[slotIdx],
+        targetPanel,
         ratio,
         state.characters
       );
@@ -727,14 +932,22 @@ Style: ${selectedStyle.styleSentence}`;
             ? {
                 ...page,
                 panels: page.panels.map((item) =>
-                  item.id === panelId ? { ...item, imageAssetId: assetId } : item
+                  item.id === panelId
+                    ? { ...item, imageAssetId: assetId, customImagePrompt: undefined }
+                    : item
                 ),
               }
             : page
         ),
       }));
     } catch (err) {
-      setGenError(err instanceof Error ? err.message : "Gagal membuat ulang panel.");
+      setGenError(
+        CostGuardAgent.isQuotaExhaustedError(err)
+          ? CostGuardAgent.friendlyQuotaStopMessage("image")
+          : err instanceof Error
+          ? err.message
+          : "Gagal membuat ulang panel."
+      );
     } finally {
       setRegeneratingPanelId(null);
     }
@@ -743,6 +956,39 @@ Style: ${selectedStyle.styleSentence}`;
   const handleRegeneratePage = async (pageId: string) => {
     const pg = state.pages.find((p) => p.id === pageId);
     if (!pg) return;
+    const layout = getLayoutById(pg.layoutId);
+    const order = getOrderedPanelIndices(layout, state.readingDirection);
+    const bible = buildComicBibleFromState();
+    const pageCritic = QualityCriticAgent.evaluatePlan({
+      items: pg.panels.map((pn, slotIdx) => {
+        const rect = layout.rects[order[slotIdx] ?? slotIdx] ?? layout.rects[0];
+        const ratio = isWebtoon ? "4:3" : rect.aspectRatio;
+        const bundle = buildPanelPromptBundle(pn, ratio, state.characters);
+        const relevantChars = ConsistencyGuardAgent.detectRelevantCharacters(bible, [
+          pn.imagePrompt,
+          pn.poseAndExpression,
+          ...pn.bubbles
+            .filter((b) => b.type !== "sfx")
+            .map((b) => `${b.speaker} ${b.text}`),
+        ]);
+        return {
+          label: `Panel #${slotIdx + 1}`,
+          scenePrompt: pn.imagePrompt,
+          imagePrompt: bundle.imagePrompt,
+          styleSentence: selectedStyle.styleSentence,
+          aspectRatio: ratio,
+          requireNoTextRule: true,
+          expectedCharacterNames: relevantChars,
+          expectedCharacterTraits: pickExpectedCharacterTraits(bible, relevantChars),
+        };
+      }),
+    });
+    if (!pageCritic.passed) {
+      setGenError(
+        `Ditolak Kritikus: ${pageCritic.issues[0] || pageCritic.summary}`
+      );
+      return;
+    }
     setRegeneratingPageId(pageId);
     const taskIds = new Set(pg.panels.map((pn) => `panel:${pg.id}:${pn.id}`));
     await executeGenerateAll(false, taskIds);
@@ -1025,7 +1271,13 @@ Style: ${selectedStyle.styleSentence}`;
     }
   };
 
-  const handleSaveToLibrary = async () => {
+  const isSavedToLibrary = Boolean(
+    state.savedLibrarySignature &&
+      state.savedLibrarySignature === computeComicSignature(state)
+  );
+
+  const performSaveToLibrary = async () => {
+    if (isSavedToLibrary) return;
     setExporting("library");
     setExportError("");
     try {
@@ -1056,13 +1308,48 @@ Style: ${selectedStyle.styleSentence}`;
           });
         }
       }
-      setSavedLibNotice(true);
-      setTimeout(() => setSavedLibNotice(false), 3000);
+      setState((p) => ({
+        ...p,
+        savedLibrarySignature: computeComicSignature(p),
+      }));
     } catch (err) {
       setExportError(err instanceof Error ? err.message : "Gagal menyimpan ke Pustaka.");
     } finally {
       setExporting(null);
     }
+  };
+
+  const getMissingPanelsInScope = (type: "pdf" | "cbz" | "png" | "library") => {
+    const pagesToCheck =
+      type === "png" && !isWebtoon
+        ? state.pages[activePageIdx]
+          ? [state.pages[activePageIdx]]
+          : []
+        : state.pages;
+    let total = 0;
+    let missing = 0;
+    for (const pg of pagesToCheck) {
+      total += pg.panels.length;
+      missing += pg.panels.filter((pn) => !pn.imageAssetId).length;
+    }
+    return { total, missing };
+  };
+
+  const executeExportType = (type: "pdf" | "cbz" | "png" | "library") => {
+    if (type === "pdf") void handleExportPdf();
+    else if (type === "cbz") void handleExportCbz();
+    else if (type === "png") void handleExportPng();
+    else void performSaveToLibrary();
+  };
+
+  const requestExportAction = (type: "pdf" | "cbz" | "png" | "library") => {
+    if (type === "library" && isSavedToLibrary) return;
+    const { total, missing } = getMissingPanelsInScope(type);
+    if (missing > 0) {
+      setPendingPlaceholderExport({ type, missing, total });
+      return;
+    }
+    executeExportType(type);
   };
 
   const handleSendToMediaStudioClick = async () => {
@@ -1082,8 +1369,13 @@ Style: ${selectedStyle.styleSentence}`;
       }
       await onSendToMediaStudio({
         title: state.title || "Proyek Komik",
-        aspectRatio: isWebtoon ? "9:16" : "4:5",
+        aspectRatio: isWebtoon
+          ? "9:16"
+          : state.format === "9:16" || state.format === "1:1"
+          ? state.format
+          : "4:5",
         clips,
+        transcriptionLanguage: normalizeLanguageOption(state.language),
       });
     } finally {
       setExporting(null);
@@ -1100,20 +1392,27 @@ Style: ${selectedStyle.styleSentence}`;
   })();
 
   const costBtnLabel = (() => {
-    const { chars, panels } = countMissingOrTotal();
-    return estimateComicCost(chars, panels, isHighQuality).label;
+    const { chars, pages, panels } = countMissingOrTotal();
+    const base = estimateComicCost(chars, pages, panels, isHighQuality);
+    if (imageProviderStatus.isDeepInfra && base.totalCalls > 0) {
+      return `${base.label} ${imageProviderStatus.costSuffix(base.totalCalls)}`;
+    }
+    return base.label;
   })();
 
   const pagePixelSize = getStandardPagePixelSize(state.format);
+  const liveCriticReport = state.step === 2 ? evaluateComicCritic() : state.criticReport;
 
   return (
     <div className="max-w-6xl mx-auto space-y-6 pb-12">
       <StepHeader
         title="Comic"
         subtitle="Rancang bab komik atau webtoon multi-halaman dengan karakter konsisten dan balon dialog yang bisa diedit langsung."
+        onBack={onBackToHub}
+        backLabel="← Story Studio"
         steps={[
-          { number: 1, label: "Naskah" },
-          { number: 2, label: "Halaman" },
+          { number: 1, label: "Script" },
+          { number: 2, label: "Pages" },
         ]}
         currentStep={state.step}
         maxReachableStep={state.pages.length > 0 ? 2 : 1}
@@ -1148,17 +1447,14 @@ Style: ${selectedStyle.styleSentence}`;
               </button>
             </div>
 
-            <div className="flex items-center gap-2">
-              <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-white/6 text-zinc-200 border border-white/10 hover:bg-white/10 cursor-pointer transition-colors whitespace-nowrap shrink-0">
-                <Upload className="w-3.5 h-3.5" />
-                <span>Unggah naskah (.txt)</span>
-                <input
-                  type="file"
-                  accept=".txt,text/plain"
-                  className="hidden"
-                  onChange={handleUploadScript}
-                />
-              </label>
+            <div className="flex flex-wrap items-center gap-2">
+              <ScriptUploadButton
+                onExtracted={(txt) => {
+                  setUploadError("");
+                  setState((p) => ({ ...p, ideaOrScript: txt, tab: "script" }));
+                }}
+                onError={setUploadError}
+              />
               {state.pages.length > 0 && (
                 <button
                   type="button"
@@ -1171,6 +1467,12 @@ Style: ${selectedStyle.styleSentence}`;
               )}
             </div>
           </div>
+
+          {uploadError && (
+            <div className="rounded-xl bg-rose-500/10 border border-rose-500/25 px-3.5 py-2.5 text-xs text-rose-300">
+              {uploadError}
+            </div>
+          )}
 
           <div>
             <label className="block text-sm font-medium text-zinc-200 mb-2">
@@ -1208,12 +1510,13 @@ Style: ${selectedStyle.styleSentence}`;
                   Strip vertikal lebar 800 px (otomatis untuk mode Webtoon)
                 </div>
               ) : (
-                <div className="grid grid-cols-3 gap-2">
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
                   {(
                     [
                       { id: "2:3", label: "2:3 (Default)" },
                       { id: "3:4", label: "3:4" },
-                      { id: "A5", label: "A5" },
+                      { id: "9:16", label: "9:16" },
+                      { id: "1:1", label: "1:1" },
                     ] as Array<{ id: ComicFormat; label: string }>
                   ).map((fmt) => (
                     <button
@@ -1242,21 +1545,25 @@ Style: ${selectedStyle.styleSentence}`;
                   {state.pageCount} halaman
                 </span>
               </div>
-              <input
-                type="range"
-                min={4}
-                max={16}
-                value={state.pageCount}
-                onChange={(e) =>
-                  setState((p) => ({ ...p, pageCount: Number(e.target.value) }))
-                }
-                className="w-full accent-blue-500 mt-1"
-              />
-              <div className="flex justify-between text-[11px] font-mono text-zinc-500 mt-1">
-                <span>4 hal</span>
-                <span>8 (default)</span>
-                <span>16 hal</span>
+              <div className="grid grid-cols-4 sm:grid-cols-8 gap-1.5">
+                {COMIC_PAGE_OPTIONS.map((count) => (
+                  <button
+                    key={count}
+                    type="button"
+                    onClick={() => setState((p) => ({ ...p, pageCount: count }))}
+                    className={`px-2 py-2 rounded-lg text-xs font-mono font-medium border transition-colors ${
+                      state.pageCount === count
+                        ? "bg-blue-600/20 border-blue-500/60 text-blue-300"
+                        : "bg-[#090B0F] border-white/8 text-zinc-300 hover:border-white/18"
+                    }`}
+                  >
+                    {count}
+                  </button>
+                ))}
               </div>
+              <p className="text-[11px] text-zinc-400 mt-1.5">
+                Pilihan halaman: 1, 2, 4, 6, 8 (default), 12, 16, atau 24 halaman.
+              </p>
             </div>
           </div>
 
@@ -1307,23 +1614,23 @@ Style: ${selectedStyle.styleSentence}`;
               ) : (
                 <ChevronDown className="w-4 h-4 text-zinc-400" />
               )}
-              <span>Lainnya (Bahasa cerita & Arah baca)</span>
+              <span>Lainnya (Language, Arah baca & Visual direction)</span>
             </button>
 
             {moreOpen && (
-              <div className="mt-4 grid grid-cols-1 md:grid-cols-2 gap-4">
+              <div className="mt-4 grid grid-cols-1 md:grid-cols-3 gap-4">
                 <div>
                   <label className="block text-xs font-medium text-zinc-400 mb-1.5">
-                    Bahasa cerita
+                    Language / Bahasa cerita
                   </label>
                   <select
-                    value={state.language}
+                    value={normalizeLanguageOption(state.language)}
                     onChange={(e) =>
                       setState((p) => ({ ...p, language: e.target.value }))
                     }
                     className="w-full rounded-lg bg-[#090B0F] border border-white/10 px-3 py-2 text-sm text-zinc-100 focus:outline-none focus:border-blue-500"
                   >
-                    {LANGUAGES.map((l) => (
+                    {SUPPORTED_LANGUAGES.map((l) => (
                       <option key={l} value={l}>
                         {l}
                       </option>
@@ -1364,6 +1671,35 @@ Style: ${selectedStyle.styleSentence}`;
                     </button>
                   </div>
                 </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-zinc-400 mb-1.5">
+                    Visual direction (opsional)
+                  </label>
+                  <input
+                    type="text"
+                    value={state.visualDirection ?? ""}
+                    onChange={(e) =>
+                      setState((p) => ({ ...p, visualDirection: e.target.value }))
+                    }
+                    placeholder="cahaya sore hangat, palet teal lembut"
+                    className="w-full rounded-lg bg-[#090B0F] border border-white/10 px-3 py-2 text-sm text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-blue-500"
+                  />
+                </div>
+
+                <label className="md:col-span-3 inline-flex items-center gap-2 text-xs text-zinc-300 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={state.useSharedBible ?? true}
+                    onChange={(e) =>
+                      setState((p) => ({ ...p, useSharedBible: e.target.checked }))
+                    }
+                    className="accent-blue-500 rounded"
+                  />
+                  <span>
+                    Ikuti Buku Karakter &amp; Lokasi Bersama (jika sudah dibuat di tab lain)
+                  </span>
+                </label>
               </div>
             )}
           </div>
@@ -1378,14 +1714,16 @@ Style: ${selectedStyle.styleSentence}`;
             <div className="rounded-xl bg-rose-500/10 border border-rose-500/25 px-4 py-3 space-y-2">
               <div className="flex items-center justify-between gap-3">
                 <p className="text-sm text-rose-300">{planError}</p>
-                <button
-                  type="button"
-                  disabled={planning}
-                  onClick={handleWriteChapter}
-                  className="px-3 py-1 rounded-lg text-xs font-medium bg-rose-500/20 text-rose-200 hover:bg-rose-500/30 disabled:opacity-50 whitespace-nowrap shrink-0"
-                >
-                  {planning ? "Mencoba..." : "Coba lagi"}
-                </button>
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    disabled={planning}
+                    onClick={handleWriteChapter}
+                    className="px-3 py-1 rounded-lg text-xs font-medium bg-rose-500/20 text-rose-200 hover:bg-rose-500/30 disabled:opacity-50 whitespace-nowrap shrink-0"
+                  >
+                    {planning ? "Mencoba..." : "Coba lagi"}
+                  </button>
+                </div>
               </div>
               {planErrorDetail && (
                 <details className="text-xs text-rose-200/80">
@@ -1398,9 +1736,9 @@ Style: ${selectedStyle.styleSentence}`;
             </div>
           )}
 
-          <div className="flex flex-wrap items-center justify-between gap-4 pt-2">
+          <div className="flex flex-wrap items-center justify-between gap-4 pt-2 border-t border-white/8">
             <p className="text-xs text-zinc-400">
-              Model teks menyusun buku karakter, pilihan layout panel, dialog, dan efek suara sebelum gambar dibuat.
+              {`Langkah 1 memakai 1 panggilan teks (skor biaya 0,2). Tahap 2 menggambar untuk ${state.pageCount} halaman: skor biaya ${formatCostScore(calculateCostScore({ image: state.pageCount * 2 }))}–${formatCostScore(calculateCostScore({ image: state.pageCount * 6 }))} untuk 2–6 panel/halaman (+1 per karakter).`}
             </p>
             <button
               type="button"
@@ -1416,7 +1754,7 @@ Style: ${selectedStyle.styleSentence}`;
               <span>
                 {planning
                   ? "Menulis bab..."
-                  : estimateTextPlanCost("Tulis bab (~1 panggilan AI)").label}
+                  : estimateTextPlanCost("Tulis bab").label}
               </span>
             </button>
           </div>
@@ -1450,9 +1788,20 @@ Style: ${selectedStyle.styleSentence}`;
                 </button>
                 <button
                   type="button"
-                  disabled={isGenerating}
+                  disabled={
+                    isGenerating ||
+                    Boolean(liveCriticReport && !liveCriticReport.passed) ||
+                    imageProviderStatus.missingDeepInfraKey
+                  }
                   onClick={handleRequestGenerateAll}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-xs font-semibold bg-blue-600 text-white hover:bg-blue-500 disabled:opacity-50 whitespace-nowrap shrink-0"
+                  title={
+                    imageProviderStatus.missingDeepInfraKey
+                      ? DEEPINFRA_MISSING_KEY_MESSAGE
+                      : liveCriticReport && !liveCriticReport.passed
+                      ? liveCriticReport.issues[0] || "Perbaiki masalah Kritikus terlebih dahulu"
+                      : undefined
+                  }
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-xs font-semibold bg-blue-600 text-white hover:bg-blue-500 disabled:opacity-50 disabled:cursor-not-allowed whitespace-nowrap shrink-0"
                 >
                   {isGenerating ? (
                     <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -1470,7 +1819,7 @@ Style: ${selectedStyle.styleSentence}`;
                 <button
                   type="button"
                   disabled={exporting !== null}
-                  onClick={handleExportPdf}
+                  onClick={() => requestExportAction("pdf")}
                   className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-white/8 text-zinc-100 hover:bg-white/14 disabled:opacity-50 whitespace-nowrap shrink-0"
                 >
                   <FileText className="w-3.5 h-3.5" />
@@ -1480,7 +1829,7 @@ Style: ${selectedStyle.styleSentence}`;
                   <button
                     type="button"
                     disabled={exporting !== null}
-                    onClick={handleExportCbz}
+                    onClick={() => requestExportAction("cbz")}
                     className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-white/8 text-zinc-100 hover:bg-white/14 disabled:opacity-50 whitespace-nowrap shrink-0"
                   >
                     <Archive className="w-3.5 h-3.5" />
@@ -1490,7 +1839,7 @@ Style: ${selectedStyle.styleSentence}`;
                 <button
                   type="button"
                   disabled={exporting !== null}
-                  onClick={handleExportPng}
+                  onClick={() => requestExportAction("png")}
                   className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-white/8 text-zinc-100 hover:bg-white/14 disabled:opacity-50 whitespace-nowrap shrink-0"
                 >
                   <Download className="w-3.5 h-3.5" />
@@ -1498,20 +1847,20 @@ Style: ${selectedStyle.styleSentence}`;
                 </button>
                 <button
                   type="button"
-                  disabled={exporting !== null || savedLibNotice}
-                  onClick={handleSaveToLibrary}
+                  disabled={exporting !== null || isSavedToLibrary}
+                  onClick={() => requestExportAction("library")}
                   className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
-                    savedLibNotice
+                    isSavedToLibrary
                       ? "bg-emerald-500/20 text-emerald-300 border border-emerald-500/30"
                       : "bg-white/8 text-zinc-100 hover:bg-white/14"
                   }`}
                 >
-                  {savedLibNotice ? (
+                  {isSavedToLibrary ? (
                     <Check className="w-3.5 h-3.5" />
                   ) : (
                     <BookmarkPlus className="w-3.5 h-3.5" />
                   )}
-                  <span>{savedLibNotice ? "Tersimpan di Pustaka" : "Simpan ke Pustaka"}</span>
+                  <span>{isSavedToLibrary ? "Tersimpan di Pustaka" : "Simpan ke Pustaka"}</span>
                 </button>
                 {onSendToMediaStudio && (
                   <button
@@ -1535,6 +1884,17 @@ Style: ${selectedStyle.styleSentence}`;
               </div>
             </div>
           </div>
+
+          <DeepInfraMissingKeyNotice
+            missingKey={imageProviderStatus.missingDeepInfraKey}
+          />
+
+          {liveCriticReport && !liveCriticReport.passed && (
+            <div className="rounded-xl bg-rose-500/10 border border-rose-500/30 px-4 py-2.5 text-xs text-rose-200">
+              <strong className="text-rose-300">Ditahan Kritikus:</strong>{" "}
+              {liveCriticReport.issues[0]}
+            </div>
+          )}
 
           {fallbackModelNotice && (
             <div className="rounded-xl bg-amber-500/10 border border-amber-500/25 px-4 py-2.5 text-xs text-amber-200">
@@ -1574,17 +1934,53 @@ Style: ${selectedStyle.styleSentence}`;
           )}
 
           {genError && (
-            <div className="rounded-xl bg-rose-500/10 border border-rose-500/25 px-4 py-3 flex items-center justify-between gap-3">
+            <div className="rounded-xl bg-rose-500/10 border border-rose-500/25 px-4 py-3 flex flex-wrap items-center justify-between gap-3">
               <p className="text-sm text-rose-300">{genError}</p>
-              <button
-                type="button"
-                onClick={handleRequestGenerateAll}
-                className="px-3 py-1 rounded-lg text-xs font-medium bg-rose-500/20 text-rose-200 hover:bg-rose-500/30"
-              >
-                Coba lagi
-              </button>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={handleRequestGenerateAll}
+                  className="px-3 py-1.5 rounded-lg text-xs font-medium bg-rose-500/20 text-rose-200 hover:bg-rose-500/30 whitespace-nowrap shrink-0"
+                >
+                  Coba lagi
+                </button>
+              </div>
             </div>
           )}
+
+          {(() => {
+            const bible = buildComicBibleFromState();
+            void sharedBibleRev;
+            const sharedBible = loadSharedStoryBible();
+            const totalPanelsCount = state.pages.reduce((acc, pg) => acc + pg.panels.length, 0);
+            const activeCritic = liveCriticReport ?? evaluateComicCritic();
+            const { chars, panels } = countMissingOrTotal();
+            const costSummary = CostGuardAgent.summarizePlanCost({
+              images: chars + panels,
+            });
+            return (
+              <AgentPlanSummaryCard
+                toolLabel="Comic"
+                bible={bible}
+                sharedBible={sharedBible}
+                projectLighting={state.lighting}
+                criticReport={activeCritic}
+                preGenCheck={{
+                  passed: activeCritic.passed,
+                  warnings: activeCritic.issues,
+                  checkedItems: totalPanelsCount,
+                }}
+                costSummary={costSummary}
+                sharedSyncedNotice={sharedSyncedNotice}
+                onSyncSharedBible={() => {
+                  saveSharedStoryBible(bible);
+                  setSharedBibleRev((r) => r + 1);
+                  setSharedSyncedNotice("Tersimpan ke Buku Bersama");
+                  setTimeout(() => setSharedSyncedNotice(""), 2500);
+                }}
+              />
+            );
+          })()}
 
           {/* Lembar Karakter */}
           <details className="rounded-xl bg-[#11141B] border border-white/8 p-4" open={state.characters.some((c) => !c.sheetAssetId)}>
@@ -1616,7 +2012,7 @@ Style: ${selectedStyle.styleSentence}`;
                         type="button"
                         disabled={regeneratingCharId === ch.id}
                         onClick={() => handleRegenerateChar(ch.id)}
-                        className="inline-flex items-center gap-1 px-2 py-1 rounded text-xs bg-white/8 text-zinc-200 hover:bg-white/14"
+                        className="inline-flex items-center gap-1 px-2 py-1 rounded text-xs bg-white/8 text-zinc-200 hover:bg-white/14 disabled:opacity-50 disabled:cursor-not-allowed"
                       >
                         <RefreshCw
                           className={`w-3 h-3 ${
@@ -1728,9 +2124,12 @@ Style: ${selectedStyle.styleSentence}`;
 
                 <button
                   type="button"
-                  disabled={regeneratingPageId === currentPage.id || isGenerating}
+                  disabled={
+                    regeneratingPageId === currentPage.id ||
+                    isGenerating
+                  }
                   onClick={() => handleRegeneratePage(currentPage.id)}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-white/8 text-zinc-200 hover:bg-white/14 disabled:opacity-50"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-white/8 text-zinc-200 hover:bg-white/14 disabled:opacity-50 disabled:cursor-not-allowed"
                 >
                   <RefreshCw
                     className={`w-3.5 h-3.5 ${
@@ -1788,8 +2187,10 @@ Style: ${selectedStyle.styleSentence}`;
                     const aspectClass =
                       state.format === "3:4"
                         ? "aspect-[3/4]"
-                        : state.format === "A5"
-                        ? "aspect-[1200/1697]"
+                        : state.format === "9:16"
+                        ? "aspect-[9/16]"
+                        : state.format === "1:1"
+                        ? "aspect-square"
                         : "aspect-[2/3]";
 
                     return (
@@ -1937,7 +2338,31 @@ Style: ${selectedStyle.styleSentence}`;
                 )}
 
                 <div className="space-y-3">
-                  {currentPage.panels.map((pn, pIdx) => (
+                  {(() => {
+                    const layout = getLayoutById(currentPage.layoutId);
+                    const order = getOrderedPanelIndices(layout, state.readingDirection);
+                    const updatePanelField = (panelId: string, patch: Partial<ComicPanel>) => {
+                      setState((p) => ({
+                        ...p,
+                        pages: p.pages.map((pg) =>
+                          pg.id !== currentPage.id
+                            ? pg
+                            : {
+                                ...pg,
+                                panels: pg.panels.map((item) =>
+                                  item.id === panelId ? { ...item, ...patch } : item
+                                ),
+                              }
+                        ),
+                      }));
+                    };
+
+                    return currentPage.panels.map((pn, pIdx) => {
+                      const rect = layout.rects[order[pIdx] ?? pIdx] ?? layout.rects[0];
+                      const panelRatio = isWebtoon ? "4:3" : rect.aspectRatio;
+                      const bundle = buildPanelPromptBundle(pn, panelRatio);
+                      const resolvedTempo = pn.tempo ?? "sedang";
+                      return (
                     <div
                       key={pn.id}
                       className="rounded-xl bg-[#11141B] border border-white/8 p-3.5 space-y-2.5"
@@ -1950,7 +2375,7 @@ Style: ${selectedStyle.styleSentence}`;
                           type="button"
                           disabled={regeneratingPanelId === pn.id}
                           onClick={() => handleRegeneratePanel(currentPage.id, pn.id)}
-                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium bg-white/8 text-zinc-200 hover:bg-white/14 disabled:opacity-50"
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium bg-white/8 text-zinc-200 hover:bg-white/14 disabled:opacity-50 disabled:cursor-not-allowed"
                         >
                           <RefreshCw
                             className={`w-3 h-3 ${
@@ -1965,23 +2390,63 @@ Style: ${selectedStyle.styleSentence}`;
                         rows={2}
                         value={pn.imagePrompt}
                         onChange={(e) =>
-                          setState((p) => ({
-                            ...p,
-                            pages: p.pages.map((pg) =>
-                              pg.id !== currentPage.id
-                                ? pg
-                                : {
-                                    ...pg,
-                                    panels: pg.panels.map((item) =>
-                                      item.id === pn.id
-                                        ? { ...item, imagePrompt: e.target.value }
-                                        : item
-                                    ),
-                                  }
-                            ),
-                          }))
+                          updatePanelField(pn.id, { imagePrompt: e.target.value })
                         }
+                        placeholder="Isi deskripsi adegan panel..."
                         className="w-full rounded-lg bg-[#090B0F] border border-white/10 px-2.5 py-1.5 text-xs text-zinc-200"
+                      />
+                      {(!pn.imagePrompt.trim() || !bundle.imagePrompt.trim()) && (
+                        <p className="text-[11px] text-rose-300 bg-rose-500/10 border border-rose-500/25 rounded px-2 py-1">
+                          {!pn.imagePrompt.trim()
+                            ? `Panel #${pIdx + 1}: Prompt adegan kosong — isi dulu sebelum generate.`
+                            : `Panel #${pIdx + 1}: Prompt gambar final kosong — isi dulu sebelum generate.`}
+                        </p>
+                      )}
+
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                        <div className="sm:col-span-2">
+                          <label className="block text-[10px] text-zinc-400 mb-1">
+                            Pose &amp; ekspresi
+                          </label>
+                          <input
+                            type="text"
+                            value={pn.poseAndExpression ?? ""}
+                            onChange={(e) =>
+                              updatePanelField(pn.id, { poseAndExpression: e.target.value })
+                            }
+                            placeholder="Pose tubuh dan ekspresi karakter"
+                            className="w-full rounded-lg bg-[#090B0F] border border-white/10 px-2 py-1 text-xs text-zinc-200"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[10px] text-zinc-400 mb-1">
+                            Tempo
+                          </label>
+                          <select
+                            value={resolvedTempo}
+                            onChange={(e) =>
+                              updatePanelField(pn.id, {
+                                tempo: e.target.value as AgentTempo,
+                              })
+                            }
+                            className="w-full rounded-lg bg-[#090B0F] border border-white/10 px-2 py-1 text-xs text-zinc-200"
+                          >
+                            <option value="lambat">Lambat</option>
+                            <option value="sedang">Sedang</option>
+                            <option value="cepat">Cepat</option>
+                          </select>
+                        </div>
+                      </div>
+
+                      <PromptPreviewPanel
+                        assembledImagePrompt={bundle.imagePrompt}
+                        customImagePrompt={pn.customImagePrompt}
+                        onChangeCustomPrompt={(val) =>
+                          updatePanelField(pn.id, { customImagePrompt: val })
+                        }
+                        consistencyInjected={bundle.consistencyInjected}
+                        cameraAngle={pn.cameraAngle}
+                        tempo={resolvedTempo}
                       />
 
                       <div className="flex flex-wrap items-center gap-1.5 pt-1">
@@ -2069,7 +2534,9 @@ Style: ${selectedStyle.styleSentence}`;
                         </div>
                       )}
                     </div>
-                  ))}
+                      );
+                    });
+                  })()}
                 </div>
               </div>
             </div>
@@ -2082,8 +2549,56 @@ Style: ${selectedStyle.styleSentence}`;
         estimate={pendingEstimate}
         limitCheck={pendingLimitCheck}
         onCancel={() => setConfirmOpen(false)}
-        onConfirm={() => executeGenerateAll(true)}
+        onConfirm={() => executeGenerateAll(pendingOnlyMissing)}
       />
+
+      {pendingPlaceholderExport && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm p-4">
+          <div className="w-full max-w-md rounded-2xl bg-[#11141B] border border-white/10 p-6 space-y-4">
+            <div className="flex items-start gap-3">
+              <div className="p-2 rounded-lg bg-amber-500/15 text-amber-400 shrink-0">
+                <AlertTriangle className="w-5 h-5" />
+              </div>
+              <div className="space-y-1.5">
+                <h3 className="text-base font-semibold text-zinc-50">
+                  Gambar panel komik belum dibuat
+                </h3>
+                <p className="text-sm text-zinc-300 leading-relaxed">
+                  Sebanyak{" "}
+                  <strong className="font-mono text-zinc-100">
+                    {pendingPlaceholderExport.missing} dari {pendingPlaceholderExport.total}
+                  </strong>{" "}
+                  panel komik belum memiliki ilustrasi dan masih berupa kotak kosong (placeholder).
+                </p>
+                <p className="text-xs text-zinc-400">
+                  Jika dilanjutkan sekarang, hasil ekspor hanya akan menampilkan panel placeholder. Disarankan membuat gambar panel terlebih dahulu.
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center justify-end gap-2.5 pt-2">
+              <button
+                type="button"
+                onClick={() => setPendingPlaceholderExport(null)}
+                className="px-4 py-2 rounded-lg text-sm font-medium text-zinc-300 bg-white/5 hover:bg-white/10 transition-colors"
+              >
+                Batal
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const action = pendingPlaceholderExport;
+                  setPendingPlaceholderExport(null);
+                  if (action) executeExportType(action.type);
+                }}
+                className="px-4 py-2 rounded-lg text-sm font-semibold text-zinc-950 bg-amber-400 hover:bg-amber-300 transition-colors"
+              >
+                Lanjutkan tetap ekspor
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

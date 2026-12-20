@@ -1,3 +1,5 @@
+import { ALL_AGENT_SETTING_KEYS } from "../config/agentModels";
+
 const DB_NAME = "motionku_studio_db";
 const DB_VERSION = 1;
 
@@ -92,6 +94,42 @@ function migrate(
   }
 }
 
+const ACTIVE_SETTING_KEYS = new Set([
+  "sessionCostLimit",
+  "deepinfraApiKey",
+  "deepinfraEndpoint",
+  "deepinfraModel",
+  "deepinfraTtsModel",
+  "deepinfraSttModel",
+  "deepinfraMode",
+  "deepinfraMegapixels",
+  ...ALL_AGENT_SETTING_KEYS,
+]);
+
+function cleanupDeprecatedSettingsOnOpen(db: IDBDatabase): Promise<void> {
+  if (!db.objectStoreNames.contains("settings")) return Promise.resolve();
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction("settings", "readwrite");
+      const store = tx.objectStore("settings");
+      const keysReq = store.getAllKeys();
+      keysReq.onsuccess = () => {
+        const keys = Array.isArray(keysReq.result) ? keysReq.result : [];
+        for (const k of keys) {
+          if (!ACTIVE_SETTING_KEYS.has(String(k))) {
+            store.delete(k);
+          }
+        }
+      };
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+      tx.onabort = () => resolve();
+    } catch {
+      resolve();
+    }
+  });
+}
+
 function openDb(): Promise<IDBDatabase> {
   if (dbPromise) return dbPromise;
   dbPromise = new Promise((resolve, reject) => {
@@ -117,7 +155,7 @@ function openDb(): Promise<IDBDatabase> {
       db.onclose = () => {
         dbPromise = null;
       };
-      resolve(db);
+      void cleanupDeprecatedSettingsOnOpen(db).then(() => resolve(db));
     };
     req.onerror = () => {
       dbPromise = null;
@@ -259,12 +297,20 @@ export async function addToLibrary(
   const db = await openDb();
   const tx = db.transaction("library", "readwrite");
   const done = txDone(tx);
+  const libStore = tx.objectStore("library");
+  const existing = ((await reqToPromise(libStore.getAll())) as LibraryItem[]).find(
+    (entry) => entry.assetId === item.assetId || (item.id !== undefined && entry.id === item.id)
+  );
+  if (existing) {
+    await done;
+    return existing;
+  }
   const entry: LibraryItem = {
     ...item,
     id: item.id ?? `lib_${crypto.randomUUID()}`,
     createdAt: Date.now(),
   };
-  tx.objectStore("library").put(entry);
+  libStore.put(entry);
   await done;
   return entry;
 }
@@ -346,11 +392,13 @@ export async function exportAllBackupZip(): Promise<{
     zip.file(file, a.blob);
   }
 
+  const activeSettings = settings.filter((s) => s?.key && ACTIVE_SETTING_KEYS.has(s.key));
+
   zip.file(
     "manifest.json",
     JSON.stringify({ version: 1, exportedAt: Date.now(), app: "MotionKu" }, null, 2)
   );
-  zip.file("settings.json", JSON.stringify(settings, null, 2));
+  zip.file("settings.json", JSON.stringify(activeSettings, null, 2));
   zip.file("projects.json", JSON.stringify(projects, null, 2));
   zip.file("library.json", JSON.stringify(library, null, 2));
   zip.file("assets.json", JSON.stringify(assetEntries, null, 2));
@@ -364,7 +412,7 @@ export async function exportAllBackupZip(): Promise<{
       projects: projects.length,
       library: library.length,
       assets: assets.length,
-      settings: settings.length,
+      settings: activeSettings.length,
     },
   };
 }
@@ -457,7 +505,7 @@ export async function restoreBackupFromZip(
 
   let importedSettings = 0;
   for (const s of info.settings) {
-    if (!s?.key) continue;
+    if (!s?.key || !ACTIVE_SETTING_KEYS.has(s.key)) continue;
     if (options.overwriteExisting || !settingSet.has(s.key)) {
       settingsStore.put({ key: s.key, value: String(s.value ?? "") });
       importedSettings += 1;

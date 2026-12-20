@@ -576,7 +576,7 @@ export function MediaStudioPage({
         <div className="flex-1 min-w-0 p-4 overflow-y-auto space-y-4">
           {agentError && (
             <div className="rounded-xl bg-rose-500/10 border border-rose-500/25 px-4 py-3 space-y-2">
-              <div className="flex items-center justify-between gap-3 text-xs text-rose-300">
+              <div className="flex flex-wrap items-center justify-between gap-3 text-xs text-rose-300">
                 <span>{agentError}</span>
                 <div className="flex items-center gap-2 shrink-0">
                   {lastAgentTurnRef.current && (

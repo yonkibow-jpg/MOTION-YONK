@@ -77,7 +77,7 @@ async function main() {
     try {
       const out = await runTextWithRetriesAndFallback({
         apiKey: "FAKE_TEST_KEY",
-        requestedModel: "gemini-mock-model",
+        requestedModel: "deepinfra-mock-model",
         prompt: String(req.body?.prompt || "test"),
         config: { responseMimeType: "application/json" },
         res,

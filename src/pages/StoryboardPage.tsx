@@ -2,36 +2,98 @@ import { ChangeEvent, useEffect, useRef, useState } from "react";
 import {
   AlertTriangle,
   Archive,
+  ChevronDown,
+  ChevronUp,
   Download,
   Film,
   ImagePlus,
   Loader2,
+  Lock,
   Maximize2,
   Music,
   Play,
-  Plus,
   RefreshCw,
   RotateCcw,
   Sparkles,
   Trash2,
   Upload,
+  Volume2,
   X,
 } from "lucide-react";
 import { StepHeader } from "../components/shared/StepHeader";
+import { ScriptUploadButton } from "../components/shared/ScriptUploadButton";
 import { StylePicker } from "../components/shared/StylePicker";
 import { ProgressList } from "../components/shared/ProgressList";
 import { ConfirmCost } from "../components/shared/ConfirmCost";
-import { BlobImage } from "../components/shared/BlobMedia";
+import { BlobAudio, BlobImage } from "../components/shared/BlobMedia";
 import { VideoResultPanel } from "../components/shared/VideoResultPanel";
-import { STORYBOARD_PRESETS, STORYBOARD_STYLES } from "../config/styles";
 import {
+  AgentPlanSummaryCard,
+  PromptPreviewPanel,
+} from "../components/shared/AgentInspector";
+import {
+  DEFAULT_STORYBOARD_FORMAT,
+  normalizeStoryboardFormat,
+  normalizeStoryboardPresetId,
+  normalizeStoryboardStyleId,
+  STORYBOARD_FORMATS,
+  STORYBOARD_PRESETS,
+  STORYBOARD_STYLES,
+  type StoryboardFormat,
+} from "../config/styles";
+import {
+  DEFAULT_LANGUAGE,
+  normalizeLanguageOption,
+  SUPPORTED_LANGUAGES,
+} from "../config/languages";
+import {
+  DEFAULT_TARGET_VIDEO_MODEL,
+  getTargetVideoModelSpec,
+  HONEST_VIDEO_COST_NOTE,
+  normalizeTargetVideoModel,
+  TARGET_VIDEO_MODELS,
+  TargetVideoModelId,
+} from "../config/videoModels";
+import {
+  AI_VIDEO_DISABLED_MESSAGE,
+  AI_VIDEO_ENABLED,
   AiApiError,
   generateImage,
-  generateJsonText,
+  generateTts,
   generateVideoFromImage,
+  getErrorAgentId,
   getErrorDetail,
+  isDeepInfraError,
   ReferenceImageInput,
 } from "../lib/ai";
+import { AgentId } from "../config/agentModels";
+import {
+  DEEPINFRA_MISSING_KEY_MESSAGE,
+  formatDeepInfraEstimateUsd,
+} from "../config/deepinfra";
+import { useImageProviderStatus } from "../lib/imageProvider";
+import { DeepInfraMissingKeyNotice } from "../components/shared/DeepInfraFallbackBanner";
+import { resolveNarratedVoicePreset } from "../config/models";
+import {
+  AgentCriticReport,
+  AgentStoryBible,
+  AgentTempo,
+  AgentVoiceDirection,
+  ConsistencyGuardAgent,
+  CostGuardAgent,
+  DEFAULT_FRAME_DURATION,
+  detectSceneLocationFromText,
+  DirectorAgent,
+  PromptEngineerAgent,
+  QualityCriticAgent,
+  loadSharedStoryBible,
+  pickExpectedCharacterTraits,
+  resolveEffectiveStyleSentence,
+  runStoryboardAgentsPlan,
+  saveSharedStoryBible,
+  shouldAllowPhotorealistic,
+  VoiceDirectorAgent,
+} from "../lib/agents";
 import {
   checkSessionCostLimit,
   CostEstimate,
@@ -40,6 +102,7 @@ import {
   estimateTextPlanCost,
   SessionCostLimitCheck,
 } from "../lib/cost";
+import { calculateCostScore, formatCostScore } from "../lib/usage";
 import { QueueItemState, QueueTask, runQueue } from "../lib/queue";
 import {
   pickRandomMotion,
@@ -49,7 +112,6 @@ import {
 } from "../lib/assembler";
 import {
   addToLibrary,
-  deleteProject,
   getAsset,
   getLatestProjectByTool,
   saveAssetBlob,
@@ -58,8 +120,13 @@ import {
 import { BridgeMediaPayload } from "../lib/mediaStudioUtils";
 
 type StoryTab = "auto" | "manual";
-type AspectFormat = "16:9" | "9:16" | "1:1";
+type AspectFormat = StoryboardFormat;
 type VideoMode = "motion" | "ai";
+
+function resizeManualScenes(existing: string[], count: number): string[] {
+  const safeCount = Math.min(8, Math.max(1, count));
+  return Array.from({ length: safeCount }, (_, i) => existing[i] ?? "");
+}
 
 interface CharacterEntry {
   id: string;
@@ -72,14 +139,62 @@ interface CharacterEntry {
   sheetAssetId?: string;
 }
 
+async function appendSilenceToWavBlob(
+  wavBlob: Blob,
+  pauseSec: number
+): Promise<{ wavBlob: Blob; durationSec: number }> {
+  const safePause = Number.isFinite(pauseSec) ? Math.min(2, Math.max(0, pauseSec)) : 0;
+  const buf = await wavBlob.arrayBuffer();
+  if (buf.byteLength <= 44 || safePause <= 0) {
+    const view = buf.byteLength >= 44 ? new DataView(buf) : null;
+    const byteRate = view ? view.getUint32(28, true) || 48000 : 48000;
+    const dataSize = view ? view.getUint32(40, true) : Math.max(0, buf.byteLength - 44);
+    return { wavBlob, durationSec: Number((dataSize / byteRate).toFixed(2)) };
+  }
+  const view = new DataView(buf);
+  const sampleRate = view.getUint32(24, true) || 24000;
+  const channels = view.getUint16(22, true) || 1;
+  const bitsPerSample = view.getUint16(34, true) || 16;
+  const bytesPerSample = Math.max(1, bitsPerSample / 8);
+  const byteRate = sampleRate * channels * bytesPerSample;
+  const origDataSize = view.getUint32(40, true);
+  const silenceBytes = Math.round(sampleRate * safePause) * channels * bytesPerSample;
+  const nextDataSize = origDataSize + silenceBytes;
+  const out = new Uint8Array(44 + nextDataSize);
+  out.set(new Uint8Array(buf, 0, Math.min(44 + origDataSize, buf.byteLength)), 0);
+  const outView = new DataView(out.buffer);
+  outView.setUint32(4, 36 + nextDataSize, true);
+  outView.setUint32(40, nextDataSize, true);
+  return {
+    wavBlob: new Blob([out], { type: "audio/wav" }),
+    durationSec: Number((nextDataSize / byteRate).toFixed(2)),
+  };
+}
+
 interface StoryFrame {
   id: string;
   prompt: string;
+  engineeredPrompt?: string;
+  engineeredForScenePrompt?: string;
+  finalPrompt?: string;
+  narration?: string;
+  location?: string;
   cameraAngle: string;
+  cameraMotion?: string;
+  tempo?: AgentTempo;
   continuityNote: string;
+  voiceDirection?: AgentVoiceDirection;
   durationSec: number;
+  customImagePrompt?: string;
   imageAssetId?: string;
   aiVideoAssetId?: string;
+  audioAssetId?: string;
+  actualAudioSec?: number;
+  renderedNarration?: string;
+  voiceApplied?: boolean;
+  stylePromptApplied?: boolean;
+  renderedVoiceName?: string;
+  renderedStylePrompt?: string;
 }
 
 interface UserReference {
@@ -99,12 +214,19 @@ interface StoryboardProjectState {
   presetId: string;
   format: AspectFormat;
   frameCount: number;
+  defaultFrameDurationSec: number;
+  language: string;
+  visualDirection?: string;
+  useSharedBible?: boolean;
   title: string;
   location: string;
   lighting: string;
   characters: CharacterEntry[];
   frames: StoryFrame[];
+  criticReport?: AgentCriticReport | null;
+  lastPlanTextCalls?: number;
   videoMode: VideoMode;
+  targetVideoModel: TargetVideoModelId;
   aiClipDurationSec: number;
   bgMusicAssetId?: string;
   bgMusicName?: string;
@@ -112,6 +234,7 @@ interface StoryboardProjectState {
   finalVideoAssetId?: string;
   finalVideoExt?: "mp4" | "webm";
   finalVideoDurationSec?: number;
+  savedVideoAssetId?: string;
 }
 
 function createDefaultStoryboard(): StoryboardProjectState {
@@ -124,36 +247,52 @@ function createDefaultStoryboard(): StoryboardProjectState {
     userReferences: [],
     styleId: STORYBOARD_STYLES[0].id,
     presetId: STORYBOARD_PRESETS[0].id,
-    format: "16:9",
+    format: DEFAULT_STORYBOARD_FORMAT,
     frameCount: 6,
+    defaultFrameDurationSec: DEFAULT_FRAME_DURATION,
+    language: DEFAULT_LANGUAGE,
+    visualDirection: "",
+    useSharedBible: true,
     title: "Storyboard Baru",
     location: "",
     lighting: "",
     characters: [],
     frames: [],
+    criticReport: null,
     videoMode: "motion",
-    aiClipDurationSec: 5,
+    targetVideoModel: DEFAULT_TARGET_VIDEO_MODEL,
+    aiClipDurationSec: DEFAULT_FRAME_DURATION,
     bgMusicVolume: 0.2,
   };
 }
 
 interface StoryboardPageProps {
+  onBackToHub?: () => void;
   onSendToMediaStudio?: (payload: BridgeMediaPayload) => Promise<void>;
 }
 
-export function StoryboardPage({ onSendToMediaStudio }: StoryboardPageProps) {
+export function StoryboardPage({
+  onBackToHub,
+  onSendToMediaStudio,
+}: StoryboardPageProps) {
+  const imageProviderStatus = useImageProviderStatus();
   const [state, setState] = useState<StoryboardProjectState>(createDefaultStoryboard);
   const [hydrated, setHydrated] = useState(false);
+  const [moreOpen, setMoreOpen] = useState(false);
+  const [uploadError, setUploadError] = useState("");
+  const [referenceError, setReferenceError] = useState("");
 
   const [planning, setPlanning] = useState(false);
   const [planError, setPlanError] = useState("");
   const [planErrorDetail, setPlanErrorDetail] = useState("");
+  const [planErrorAgentId, setPlanErrorAgentId] = useState<AgentId | null>(null);
   const [fallbackModelNotice, setFallbackModelNotice] = useState("");
 
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [pendingEstimate, setPendingEstimate] = useState<CostEstimate | null>(null);
   const [pendingLimitCheck, setPendingLimitCheck] = useState<SessionCostLimitCheck | null>(null);
   const [pendingAction, setPendingAction] = useState<"frames" | "video" | null>(null);
+  const [pendingFramesOnlyMissing, setPendingFramesOnlyMissing] = useState(true);
 
   const [queueItems, setQueueItems] = useState<QueueItemState[]>([]);
   const [isGeneratingFrames, setIsGeneratingFrames] = useState(false);
@@ -162,6 +301,10 @@ export function StoryboardPage({ onSendToMediaStudio }: StoryboardPageProps) {
 
   const [regeneratingCharId, setRegeneratingCharId] = useState<string | null>(null);
   const [regeneratingFrameId, setRegeneratingFrameId] = useState<string | null>(null);
+  const [rewritingFrameId, setRewritingFrameId] = useState<string | null>(null);
+  const [framePromptErrors, setFramePromptErrors] = useState<Record<string, string>>({});
+  const [renderingAudioFrameId, setRenderingAudioFrameId] = useState<string | null>(null);
+  const [frameAudioErrors, setFrameAudioErrors] = useState<Record<string, string>>({});
   const [lightboxFrame, setLightboxFrame] = useState<{
     index: number;
     assetId: string;
@@ -176,6 +319,8 @@ export function StoryboardPage({ onSendToMediaStudio }: StoryboardPageProps) {
   const [renderProgress, setRenderProgress] = useState<RenderProgress | null>(null);
   const [finalVideoBlob, setFinalVideoBlob] = useState<Blob | null>(null);
   const [tabInterrupted, setTabInterrupted] = useState(false);
+  const [sharedSyncedNotice, setSharedSyncedNotice] = useState("");
+  const [sharedBibleRev, setSharedBibleRev] = useState(0);
 
   useEffect(() => {
     let active = true;
@@ -183,7 +328,85 @@ export function StoryboardPage({ onSendToMediaStudio }: StoryboardPageProps) {
       const saved = await getLatestProjectByTool<StoryboardProjectState>("storyboard");
       if (!active) return;
       if (saved?.data) {
-        setState(saved.data);
+        const clampedFrameCount = Math.min(8, Math.max(1, Number(saved.data.frameCount) || 6));
+        const validFmt: AspectFormat = normalizeStoryboardFormat(saved.data.format);
+        const loadedChars: CharacterEntry[] = Array.isArray(saved.data.characters)
+          ? saved.data.characters
+          : [];
+        const loadedBible: AgentStoryBible = {
+          title: (saved.data.title || "Storyboard").trim(),
+          location: (saved.data.location || "").trim(),
+          lighting: (saved.data.lighting || "").trim(),
+          characters: loadedChars.map((c) => ({
+            id: c.id,
+            name: c.name,
+            face: c.face,
+            hair: c.hair,
+            age: c.age,
+            outfit: c.outfit,
+            signatureColors: c.signatureColors,
+          })),
+          sourceTool: "storyboard",
+          updatedAt: Date.now(),
+        };
+        const loadedStyle =
+          STORYBOARD_STYLES.find((s) => s.id === normalizeStoryboardStyleId(saved.data.styleId)) ??
+          STORYBOARD_STYLES[0];
+        const loadedFrames: StoryFrame[] = (Array.isArray(saved.data.frames) ? saved.data.frames : []).map(
+          (fr) => {
+            if (!fr.customImagePrompt) return fr;
+            const rel = ConsistencyGuardAgent.detectRelevantCharacters(loadedBible, [
+              fr.prompt,
+              fr.narration,
+            ]);
+            const check = QualityCriticAgent.evaluatePlan({
+              items: [
+                {
+                  label: "Frame",
+                  scenePrompt: fr.prompt,
+                  imagePrompt: fr.customImagePrompt,
+                  styleSentence: loadedStyle.styleSentence,
+                  aspectRatio: validFmt,
+                  durationSec: fr.durationSec,
+                  expectedCharacterNames: rel,
+                  expectedCharacterTraits: pickExpectedCharacterTraits(loadedBible, rel),
+                },
+              ],
+            });
+            // Jika prompt tersimpan lama sudah basi (hilang nama/ciri/warna karakter), bersihkan agar otomatis dibangun ulang dari adegan + buku karakter terkini
+            return check.passed ? fr : { ...fr, customImagePrompt: undefined };
+          }
+        );
+        const rawDefaultDur = Number(saved.data.defaultFrameDurationSec);
+        const validDefaultDur = Number.isFinite(rawDefaultDur)
+          ? Math.min(8, Math.max(5, rawDefaultDur))
+          : DEFAULT_FRAME_DURATION;
+        setState({
+          ...saved.data,
+          frames: loadedFrames,
+          step: !AI_VIDEO_ENABLED && saved.data.step === 3 ? 2 : saved.data.step,
+          videoMode:
+            !AI_VIDEO_ENABLED && saved.data.videoMode === "ai"
+              ? "motion"
+              : saved.data.videoMode,
+          format: validFmt,
+          styleId: normalizeStoryboardStyleId(saved.data.styleId),
+          presetId: normalizeStoryboardPresetId(saved.data.presetId),
+          frameCount: clampedFrameCount,
+          defaultFrameDurationSec: validDefaultDur,
+          manualScenes: resizeManualScenes(
+            Array.isArray(saved.data.manualScenes) ? saved.data.manualScenes : [],
+            clampedFrameCount
+          ),
+          userReferences: Array.isArray(saved.data.userReferences)
+            ? saved.data.userReferences.slice(0, 4)
+            : [],
+          language: normalizeLanguageOption(saved.data.language),
+          visualDirection: saved.data.visualDirection ?? "",
+          useSharedBible: saved.data.useSharedBible ?? true,
+          targetVideoModel: normalizeTargetVideoModel(saved.data.targetVideoModel),
+          criticReport: saved.data.criticReport ?? null,
+        });
         if (saved.data.finalVideoAssetId) {
           const asset = await getAsset(saved.data.finalVideoAssetId);
           if (active && asset?.blob) {
@@ -217,10 +440,11 @@ export function StoryboardPage({ onSendToMediaStudio }: StoryboardPageProps) {
     STORYBOARD_STYLES.find((s) => s.id === state.styleId) ?? STORYBOARD_STYLES[0];
   const selectedPreset =
     STORYBOARD_PRESETS.find((p) => p.id === state.presetId) ?? STORYBOARD_PRESETS[0];
+  const selectedVideoModelSpec = getTargetVideoModelSpec(state.targetVideoModel);
 
   const handleResetProject = async () => {
     abortRef.current?.abort();
-    await deleteProject(state.id).catch(() => {});
+    const fresh = createDefaultStoryboard();
     setFinalVideoBlob(null);
     setQueueItems([]);
     setVideoQueueItems([]);
@@ -229,15 +453,35 @@ export function StoryboardPage({ onSendToMediaStudio }: StoryboardPageProps) {
     setAiVideoUnavailableMsg("");
     setPlanError("");
     setPlanErrorDetail("");
+    setPlanErrorAgentId(null);
+    setUploadError("");
+    setReferenceError("");
     setFallbackModelNotice("");
+    setFramePromptErrors({});
+    setFrameAudioErrors({});
     setRenderProgress(null);
-    setState(createDefaultStoryboard());
+    setState(fresh);
+    await saveProject({
+      id: fresh.id,
+      tool: "storyboard",
+      title: fresh.title,
+      updatedAt: Date.now(),
+      data: fresh,
+    }).catch(() => {});
   };
 
   const handleAddReferences = async (e: ChangeEvent<HTMLInputElement>) => {
-    const files = Array.from(e.target.files ?? []);
+    const inputEl = e.currentTarget;
+    const files = Array.from(inputEl.files ?? []);
     if (!files.length) return;
-    const slotsLeft = Math.max(0, 3 - state.userReferences.length);
+    const slotsLeft = Math.max(0, 4 - state.userReferences.length);
+    if (slotsLeft <= 0) {
+      setReferenceError(
+        "Maksimal 4 gambar referensi — hapus salah satu dulu untuk menambah yang baru."
+      );
+      inputEl.value = "";
+      return;
+    }
     const chosen = files.slice(0, slotsLeft);
     const newRefs: UserReference[] = [];
     for (const file of chosen) {
@@ -250,12 +494,20 @@ export function StoryboardPage({ onSendToMediaStudio }: StoryboardPageProps) {
     }
     setState((p) => ({
       ...p,
-      userReferences: [...p.userReferences, ...newRefs].slice(0, 3),
+      userReferences: [...p.userReferences, ...newRefs].slice(0, 4),
     }));
-    e.target.value = "";
+    if (files.length > slotsLeft) {
+      setReferenceError(
+        `Maksimal 4 gambar referensi — hanya ${slotsLeft} gambar pertama yang ditambahkan. Hapus salah satu dulu untuk menambah yang baru.`
+      );
+    } else {
+      setReferenceError("");
+    }
+    inputEl.value = "";
   };
 
   const handleRemoveReference = (id: string) => {
+    setReferenceError("");
     setState((p) => ({
       ...p,
       userReferences: p.userReferences.filter((r) => r.id !== id),
@@ -263,13 +515,14 @@ export function StoryboardPage({ onSendToMediaStudio }: StoryboardPageProps) {
   };
 
   const handlePlanFrames = async () => {
+    const activeManualScenes = resizeManualScenes(state.manualScenes, state.frameCount);
     if (state.tab === "auto" && !state.storyDescription.trim()) {
       setPlanError("Ceritakan kisah, suasana, dan aksinya terlebih dahulu.");
       return;
     }
     if (
       state.tab === "manual" &&
-      state.manualScenes.every((s) => !s.trim())
+      activeManualScenes.every((s) => !s.trim())
     ) {
       setPlanError("Isi setidaknya satu kolom adegan manual.");
       return;
@@ -277,103 +530,59 @@ export function StoryboardPage({ onSendToMediaStudio }: StoryboardPageProps) {
 
     setPlanError("");
     setPlanErrorDetail("");
+    setPlanErrorAgentId(null);
     setFallbackModelNotice("");
+    setSharedSyncedNotice("");
+    setFramePromptErrors({});
     setPlanning(true);
 
     try {
-      const targetFrameCount =
-        state.tab === "manual" ? state.manualScenes.length : state.frameCount;
-
-      const schema = {
-        type: "OBJECT",
-        properties: {
-          title: { type: "STRING" },
-          location: { type: "STRING" },
-          lighting: { type: "STRING" },
-          characters: {
-            type: "ARRAY",
-            items: {
-              type: "OBJECT",
-              properties: {
-                name: { type: "STRING" },
-                face: { type: "STRING" },
-                hair: { type: "STRING" },
-                age: { type: "STRING" },
-                outfit: { type: "STRING" },
-                signatureColors: { type: "STRING" },
-              },
-              required: [
-                "name",
-                "face",
-                "hair",
-                "age",
-                "outfit",
-                "signatureColors",
-              ],
-            },
-          },
-          frames: {
-            type: "ARRAY",
-            items: {
-              type: "OBJECT",
-              properties: {
-                prompt: { type: "STRING" },
-                cameraAngle: { type: "STRING" },
-                continuityNote: { type: "STRING" },
-                durationSec: { type: "NUMBER" },
-              },
-              required: ["prompt", "cameraAngle", "continuityNote", "durationSec"],
-            },
-          },
-        },
-        required: ["title", "location", "lighting", "characters", "frames"],
-      };
-
-      const systemInstruction = `Kamu adalah sutradara storyboard dan perancang karakter.
-Tugasmu merancang "Buku karakter" yang sangat detail agar penampilan tokoh tetap 100% konsisten di semua frame, beserta daftar ${targetFrameCount} frame berkesinambungan.
-Gaya visual: ${selectedStyle.name}. Preset format: ${selectedPreset.name} (${selectedPreset.description}).
-Tulis seluruh deskripsi karakter (wajah, rambut, usia, pakaian, warna ciri khas), lokasi, pencahayaan, dan prompt setiap frame dalam Bahasa Inggris yang presisi dan sinematik agar model generator gambar menghasilkan visual yang sangat konsisten (kecuali "title" dan "continuityNote" boleh dalam Bahasa Indonesia).
-Jika cerita tidak memiliki tokoh manusia/makhluk khusus (misalnya murni foto produk), buat 1 entri karakter yang mendeskripsikan objek utama/produk secara detail agar tetap konsisten di semua sudut.`;
-
-      const userPrompt =
-        state.tab === "auto"
-          ? `Cerita, suasana, dan aksi:\n${state.storyDescription.trim()}\n\nBuat tepat ${targetFrameCount} frame berurutan.`
-          : `Adegan manual berurutan (${targetFrameCount} frame):\n${state.manualScenes
-              .map((s, i) => `Adegan ${i + 1}: ${s.trim() || "(lanjutan aksi alami)"}`)
-              .join("\n")}`;
-
-      const result = await generateJsonText<{
-        title?: string;
-        location?: string;
-        lighting?: string;
-        characters?: Array<Partial<Omit<CharacterEntry, "id">>>;
-        frames?: Array<Partial<Omit<StoryFrame, "id">>>;
-      }>({
-        prompt: userPrompt,
-        systemInstruction,
-        responseSchema: schema,
-        requiredKeys: ["characters", "frames"],
+      const sharedBible =
+        state.useSharedBible !== false ? loadSharedStoryBible() : null;
+      const plan = await runStoryboardAgentsPlan({
+        tab: state.tab,
+        storyDescription: state.storyDescription,
+        manualScenes: activeManualScenes,
+        frameCount: state.frameCount,
+        defaultDurationSec: state.defaultFrameDurationSec,
+        styleName: selectedStyle.name,
+        styleSentence: selectedStyle.styleSentence,
+        presetName: selectedPreset.name,
+        presetDescription: selectedPreset.description,
+        presetRule: selectedPreset.promptRule,
+        format: state.format,
+        language: normalizeLanguageOption(state.language),
+        visualDirection: state.visualDirection,
+        sharedBible,
         onFallbackModelUsed: ({ modelUsed }) => {
           setFallbackModelNotice(`Memakai model cadangan: ${modelUsed}`);
         },
       });
 
-      const characters: CharacterEntry[] = (result?.characters ?? []).map((c) => ({
-        id: `ch_${crypto.randomUUID()}`,
-        name: c?.name || "Karakter",
-        face: c?.face || "",
-        hair: c?.hair || "",
-        age: c?.age || "",
-        outfit: c?.outfit || "",
-        signatureColors: c?.signatureColors || "",
+      const characters: CharacterEntry[] = plan.bible.characters.map((c) => ({
+        id: c.id || `ch_${crypto.randomUUID()}`,
+        name: c.name,
+        face: c.face,
+        hair: c.hair,
+        age: c.age,
+        outfit: c.outfit,
+        signatureColors: c.signatureColors,
       }));
 
-      const frames: StoryFrame[] = (result?.frames ?? []).map((f) => ({
+      const frames: StoryFrame[] = plan.frames.map((f) => ({
         id: `fr_${crypto.randomUUID()}`,
-        prompt: f?.prompt || "",
-        cameraAngle: f?.cameraAngle || "Medium shot",
-        continuityNote: f?.continuityNote || "",
-        durationSec: Math.max(3, Math.min(8, Number(f?.durationSec) || 4)),
+        prompt: f.prompt,
+        engineeredPrompt: f.engineeredPrompt,
+        engineeredForScenePrompt: f.engineeredForScenePrompt,
+        finalPrompt: f.finalPrompt,
+        narration: f.narration ?? "",
+        location: f.location,
+        cameraAngle: f.cameraAngle,
+        cameraMotion: f.cameraMotion,
+        tempo: f.tempo,
+        continuityNote: f.continuityNote,
+        voiceDirection: f.voiceDirection,
+        durationSec: f.durationSec,
       }));
 
       if (!frames.length) {
@@ -386,11 +595,13 @@ Jika cerita tidak memiliki tokoh manusia/makhluk khusus (misalnya murni foto pro
       setState((prev) => ({
         ...prev,
         step: 2,
-        title: result?.title || "Storyboard",
-        location: result?.location || "",
-        lighting: result?.lighting || "",
+        title: plan.title || "Storyboard",
+        location: plan.bible.location || "",
+        lighting: plan.bible.lighting || "",
         characters,
         frames,
+        criticReport: plan.criticReport,
+        lastPlanTextCalls: plan.textCallsUsed,
         finalVideoAssetId: undefined,
       }));
     } catch (err) {
@@ -398,20 +609,115 @@ Jika cerita tidak memiliki tokoh manusia/makhluk khusus (misalnya murni foto pro
         err instanceof Error ? err.message : "Gagal merencanakan storyboard."
       );
       setPlanErrorDetail(getErrorDetail(err));
+      setPlanErrorAgentId(isDeepInfraError(err) ? getErrorAgentId(err) ?? "penulis_cerita" : null);
     } finally {
       setPlanning(false);
     }
   };
 
-  const buildCharacterBookPrompt = (chars: CharacterEntry[]) => {
-    const charLines = chars
-      .map(
-        (c) =>
-          `- ${c.name}: face (${c.face}), hair (${c.hair}), age (${c.age}), outfit (${c.outfit}), signature colors (${c.signatureColors}).`
-      )
-      .join("\n");
-    return `Character Bible:\n${charLines}\nLocation: ${state.location}\nLighting & Atmosphere: ${state.lighting}`;
+  const buildStoryBibleFromState = (chars: CharacterEntry[] = state.characters): AgentStoryBible => ({
+    title: state.title.trim() || "Storyboard",
+    location: state.location.trim(),
+    lighting: state.lighting.trim(),
+    characters: chars.map((c) => ({
+      id: c.id,
+      name: c.name,
+      face: c.face,
+      hair: c.hair,
+      age: c.age,
+      outfit: c.outfit,
+      signatureColors: c.signatureColors,
+    })),
+    sourceTool: "storyboard",
+    updatedAt: Date.now(),
+  });
+
+  const buildFramePromptBundle = (
+    frame: StoryFrame,
+    frameIndex: number,
+    chars: CharacterEntry[] = state.characters,
+    options?: { forceRebuild?: boolean }
+  ) => {
+    const bible = buildStoryBibleFromState(chars);
+    const relevantChars = ConsistencyGuardAgent.detectRelevantCharacters(bible, [
+      frame.prompt,
+      frame.narration,
+    ]);
+    const hasFreshEngineeredPrompt =
+      Boolean(frame.engineeredPrompt?.trim()) &&
+      (frame.engineeredForScenePrompt === undefined ||
+        frame.engineeredForScenePrompt.trim() === frame.prompt.trim());
+    const extraParts: string[] = [];
+    // Jika belum ada prompt detail dari Prompt Engineer AI, sertakan arahan preset ringkas sebagai cadangan.
+    if (!hasFreshEngineeredPrompt) {
+      extraParts.push(
+        `Preset direction (${selectedPreset.name}): ${selectedPreset.promptRule.replace(/[.]+$/, "")}.`
+      );
+    }
+    if (state.userReferences.length > 0) {
+      extraParts.push(
+        `Match visual identity and props from the ${state.userReferences.length} attached user reference image(s).`
+      );
+    }
+    if (frame.continuityNote?.trim()) {
+      extraParts.push(`Transition: ${frame.continuityNote.trim().replace(/[.]+$/, "")}.`);
+    }
+    const resolvedVoiceDir =
+      frame.voiceDirection ??
+      VoiceDirectorAgent.normalizeDirection(undefined, frame.tempo ?? "sedang", {
+        sceneIndex: frameIndex,
+        text: frame.narration || frame.prompt,
+      });
+    return PromptEngineerAgent.buildBundle({
+      mode: "image",
+      subjectAndAction: frame.prompt,
+      engineeredImagePrompt: hasFreshEngineeredPrompt ? frame.engineeredPrompt : undefined,
+      compositionOrCamera: frame.cameraAngle,
+      cameraMotion: frame.cameraMotion,
+      tempo: frame.tempo ?? "sedang",
+      transitionNote: frame.continuityNote,
+      styleName: selectedStyle.name,
+      styleSentence: selectedStyle.styleSentence,
+      aspectRatio: state.format,
+      visualDirection: state.visualDirection,
+      bible,
+      projectLighting: state.lighting,
+      focusCharacterNames: relevantChars,
+      focusLocationName: frame.location?.trim() || undefined,
+      voiceDirection: resolvedVoiceDir,
+      language: normalizeLanguageOption(state.language),
+      durationSec: frame.durationSec,
+      extraRules: extraParts.join(" "),
+      customImagePrompt: options?.forceRebuild ? undefined : frame.customImagePrompt,
+      targetVideoModel: selectedVideoModelSpec.id,
+    });
   };
+
+  const evaluateStoryboardCritic = (options?: { forceRebuild?: boolean }) => {
+    const bible = buildStoryBibleFromState();
+    return QualityCriticAgent.evaluatePlan({
+      items: state.frames.map((fr, idx) => {
+        const relevantChars = ConsistencyGuardAgent.detectRelevantCharacters(bible, [
+          fr.prompt,
+          fr.narration,
+        ]);
+        const bundle = buildFramePromptBundle(fr, idx, state.characters, options);
+        return {
+          label: `Frame ${idx + 1}`,
+          scenePrompt: fr.prompt,
+          imagePrompt: bundle.imagePrompt,
+          styleSentence: bundle.effectiveStyleSentence || selectedStyle.styleSentence,
+          aspectRatio: state.format,
+          durationSec: fr.durationSec,
+          expectedCharacterNames: relevantChars,
+          expectedCharacterTraits: pickExpectedCharacterTraits(bible, relevantChars),
+        };
+      }),
+      priorReport: state.criticReport,
+    });
+  };
+
+  const liveCriticReport = evaluateStoryboardCritic();
 
   const gatherReferenceBlobs = async (
     chars: CharacterEntry[],
@@ -455,15 +761,203 @@ Jika cerita tidak memiliki tokoh manusia/makhluk khusus (misalnya murni foto pro
         userRefs.push({ blob: a.blob, label: `User reference ${i + 1}` });
       }
     }
-    const prompt = `Character turnaround reference sheet on a clean plain neutral studio background, showing clear front face close-up and full-body standing pose together. Character name: ${char.name}. Face: ${char.face}. Hair: ${char.hair}. Age: ${char.age}. Outfit: ${char.outfit}. Signature colors: ${char.signatureColors}. Style: ${selectedStyle.styleSentence}`;
+    const userRefPart =
+      userRefs.length > 0
+        ? `Follow visual identity, style cues, and subject details from the ${userRefs.length} attached user reference image(s).`
+        : "";
+    const bundle = PromptEngineerAgent.buildBundle({
+      mode: "character-sheet",
+      subjectAndAction: `${char.name}, face: ${char.face}, hair: ${char.hair}, age: ${char.age}, outfit: ${char.outfit}, signature colors: ${char.signatureColors}`,
+      styleName: selectedStyle.name,
+      styleSentence: selectedStyle.styleSentence,
+      aspectRatio: "16:9",
+      visualDirection: state.visualDirection,
+      bible: buildStoryBibleFromState(),
+      projectLighting: state.lighting,
+      focusCharacterNames: [char.name],
+      extraRules: userRefPart,
+    });
 
     const { blob } = await generateImage({
-      prompt,
+      prompt: bundle.imagePrompt,
       aspectRatio: "16:9",
       referenceImages: userRefs,
       signal,
     });
-    return saveAssetBlob(blob, "image");
+    const assetId = await saveAssetBlob(blob, "image");
+    await addToLibrary({
+      title: `${state.title.trim() || "Storyboard"} — Karakter: ${char.name}`,
+      tool: "storyboard",
+      kind: "image",
+      assetId,
+      aspectRatio: "16:9",
+    }).catch(() => {});
+    return assetId;
+  };
+
+  const composeAndApplyPromptEngineerForFrame = async (params: {
+    frame: StoryFrame;
+    frameIndex: number;
+    chars?: CharacterEntry[];
+    prevFrameVisualSummary?: string;
+    signal?: AbortSignal;
+  }): Promise<{
+    detailedPrompt: string;
+    bundle: ReturnType<typeof PromptEngineerAgent.buildBundle>;
+  }> => {
+    const {
+      frame,
+      frameIndex,
+      chars = state.characters,
+      prevFrameVisualSummary,
+      signal,
+    } = params;
+
+    setFramePromptErrors((prev) => {
+      if (!(frame.id in prev)) return prev;
+      const next = { ...prev };
+      delete next[frame.id];
+      return next;
+    });
+
+    if (!frame.prompt.trim()) {
+      const emptyMsg = `Prompt Engineer gagal: Frame ${frameIndex + 1} belum memiliki prompt adegan.`;
+      setFramePromptErrors((prev) => ({ ...prev, [frame.id]: emptyMsg }));
+      throw new Error(emptyMsg);
+    }
+
+    try {
+      const bible = buildStoryBibleFromState(chars);
+      const relevantChars = ConsistencyGuardAgent.detectRelevantCharacters(bible, [
+        frame.prompt,
+        frame.narration,
+      ]);
+      const contextTexts = [
+        frame.prompt,
+        frame.narration,
+        state.visualDirection,
+        ...bible.characters.map(
+          (c) => `${c.name} ${c.face} ${c.hair} ${c.outfit} ${c.signatureColors}`
+        ),
+      ];
+      const allowPhoto = shouldAllowPhotorealistic({
+        styleName: selectedStyle.name,
+        styleSentence: selectedStyle.styleSentence,
+        contextTexts,
+      });
+      const effectiveStyle = resolveEffectiveStyleSentence({
+        styleName: selectedStyle.name,
+        styleSentence: selectedStyle.styleSentence,
+        contextTexts,
+      });
+      const prevFrame = frameIndex > 0 ? state.frames[frameIndex - 1] : undefined;
+      void prevFrameVisualSummary;
+      const resolvedFrameLocation =
+        frame.location?.trim() ||
+        detectSceneLocationFromText(frame.prompt, state.location) ||
+        prevFrame?.location?.trim() ||
+        state.location.trim() ||
+        "Story setting";
+
+      const peRes = await PromptEngineerAgent.composeDetailedImagePrompt({
+        frameIndex,
+        totalFrames: state.frames.length,
+        scenePrompt: frame.prompt,
+        narration: frame.narration,
+        location: resolvedFrameLocation,
+        lighting: state.lighting.trim() || "Natural lighting",
+        cameraAngle: frame.cameraAngle,
+        tempo: frame.tempo ?? "sedang",
+        continuityNote: frame.continuityNote,
+        styleName: selectedStyle.name,
+        styleSentence: effectiveStyle,
+        presetName: selectedPreset.name,
+        presetDescription: selectedPreset.description,
+        presetRule: selectedPreset.promptRule,
+        aspectRatio: state.format,
+        visualDirection: state.visualDirection,
+        bible,
+        relevantCharacterNames: relevantChars,
+        otherFrameScenes: state.frames
+          .filter((_, idx) => idx !== frameIndex)
+          .map((o) => o.prompt),
+        language: normalizeLanguageOption(state.language),
+        allowPhotorealistic: allowPhoto,
+        signal,
+        onFallbackModelUsed: ({ modelUsed }) => {
+          setFallbackModelNotice(`Memakai model cadangan: ${modelUsed}`);
+        },
+      });
+
+      frame.engineeredPrompt = peRes.imagePrompt;
+      frame.engineeredForScenePrompt = frame.prompt;
+      frame.customImagePrompt = undefined;
+
+      const bundle = buildFramePromptBundle(frame, frameIndex, chars, {
+        forceRebuild: true,
+      });
+      const singleCheck = QualityCriticAgent.evaluatePlan({
+        items: [
+          {
+            label: `Frame ${frameIndex + 1}`,
+            scenePrompt: frame.prompt,
+            imagePrompt: bundle.imagePrompt,
+            styleSentence:
+              bundle.effectiveStyleSentence || selectedStyle.styleSentence,
+            aspectRatio: state.format,
+            durationSec: frame.durationSec,
+            expectedCharacterNames: relevantChars,
+            expectedCharacterTraits: pickExpectedCharacterTraits(
+              bible,
+              relevantChars
+            ),
+          },
+        ],
+      });
+      if (!singleCheck.passed) {
+        const criticMsg =
+          singleCheck.issues[0] ||
+          singleCheck.summary ||
+          "Pemeriksaan Kritikus gagal.";
+        throw new Error(
+          criticMsg.startsWith("Prompt Engineer gagal:")
+            ? criticMsg
+            : `Prompt Engineer gagal: ${criticMsg}`
+        );
+      }
+
+      frame.finalPrompt = bundle.imagePrompt;
+
+      setState((p) => ({
+        ...p,
+        frames: p.frames.map((item) =>
+          item.id === frame.id
+            ? {
+                ...item,
+                engineeredPrompt: peRes.imagePrompt,
+                engineeredForScenePrompt: frame.prompt,
+                finalPrompt: bundle.imagePrompt,
+                customImagePrompt: undefined,
+              }
+            : item
+        ),
+      }));
+
+      return { detailedPrompt: peRes.imagePrompt, bundle };
+    } catch (err) {
+      if (err instanceof DOMException && err.name === "AbortError") {
+        throw err;
+      }
+      const rawMsg =
+        err instanceof Error
+          ? err.message
+          : "Gagal menyusun prompt gambar dengan Prompt Engineer AI.";
+      const msg = rawMsg.startsWith("Prompt Engineer gagal:")
+        ? rawMsg
+        : `Prompt Engineer gagal: ${rawMsg}`;
+      setFramePromptErrors((prev) => ({ ...prev, [frame.id]: msg }));
+      throw err instanceof Error && err.message === msg ? err : new Error(msg);
+    }
   };
 
   const generateSingleFrame = async (
@@ -471,36 +965,66 @@ Jika cerita tidak memiliki tokoh manusia/makhluk khusus (misalnya murni foto pro
     frameIndex: number,
     chars: CharacterEntry[],
     previousFrameAssetId?: string,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    prevFrameVisualSummary?: string
   ): Promise<string> => {
+    // Selalu jalankan Prompt Engineer AI + Penjaga Konsistensi SEBELUM generate gambar frame.
+    // Jika Prompt Engineer gagal, proses frame berhenti sebelum memanggil generateImage.
+    const { bundle } = await composeAndApplyPromptEngineerForFrame({
+      frame,
+      frameIndex,
+      chars,
+      prevFrameVisualSummary,
+      signal,
+    });
     const refs = await gatherReferenceBlobs(chars, previousFrameAssetId);
-    const book = buildCharacterBookPrompt(chars);
-    const prompt = `${book}\n\nPreset: ${selectedPreset.name}.\nFrame ${frameIndex + 1} camera angle: ${frame.cameraAngle}.\nScene action & composition: ${frame.prompt}\nMaintain exact same faces, hair, outfits, signature colors, location, and lighting across all frames.\nStyle: ${selectedStyle.styleSentence}`;
 
     const { blob } = await generateImage({
-      prompt,
+      prompt: bundle.imagePrompt,
       aspectRatio: state.format,
       referenceImages: refs,
       signal,
     });
-    return saveAssetBlob(blob, "image");
+    const assetId = await saveAssetBlob(blob, "image");
+    await addToLibrary({
+      title: `${state.title.trim() || "Storyboard"} — Frame ${frameIndex + 1}`,
+      tool: "storyboard",
+      kind: "image",
+      assetId,
+      aspectRatio: state.format,
+    }).catch(() => {});
+    return assetId;
   };
 
   const handleRequestGenerateAllFrames = async () => {
+    if (imageProviderStatus.missingDeepInfraKey) {
+      setFrameError(DEEPINFRA_MISSING_KEY_MESSAGE);
+      return;
+    }
+    const preCheck = evaluateStoryboardCritic({ forceRebuild: true });
+    if (!preCheck.passed) {
+      setFrameError(
+        preCheck.issues[0] ||
+          "Rencana ditolak Kritikus. Perbaiki prompt atau durasi frame sebelum generate."
+      );
+      return;
+    }
     const missingChars = state.characters.filter((c) => !c.sheetAssetId).length;
     const missingFrames = state.frames.filter((f) => !f.imageAssetId).length;
-    const charCount = missingChars > 0 ? missingChars : state.characters.length;
-    const frameCount = missingFrames > 0 ? missingFrames : state.frames.length;
+    const hasMissing = missingChars > 0 || missingFrames > 0;
+    const charCount = hasMissing ? missingChars : state.characters.length;
+    const frameCount = hasMissing ? missingFrames : state.frames.length;
 
     const est = estimateStoryboardFramesCost(charCount, frameCount);
     const limitCheck = await checkSessionCostLimit(est.score);
     setPendingEstimate(est);
     setPendingLimitCheck(limitCheck);
     setPendingAction("frames");
+    setPendingFramesOnlyMissing(hasMissing);
     if (est.requiresConfirmation || limitCheck.exceeded) {
       setConfirmOpen(true);
     } else {
-      executeGenerateCharactersAndFrames(missingChars > 0 || missingFrames > 0);
+      executeGenerateCharactersAndFrames(hasMissing);
     }
   };
 
@@ -528,6 +1052,8 @@ Jika cerita tidak memiliki tokoh manusia/makhluk khusus (misalnya murni foto pro
         charTasks.push({
           id: taskId,
           label: `Lembar karakter: ${char.name}`,
+          taskKind: "image",
+          noRetryOn429: true,
           run: async (sig) => {
             const assetId = await generateCharacterSheet(char, sig);
             char.sheetAssetId = assetId;
@@ -542,16 +1068,103 @@ Jika cerita tidak memiliki tokoh manusia/makhluk khusus (misalnya murni foto pro
       }
     }
 
+    // Phase 2: Sequential frames (concurrency 1) so each frame gets the previous frame as continuity reference
+    const frameTasks: QueueTask<void>[] = [];
+    for (let i = 0; i < workingFrames.length; i++) {
+      const fr = workingFrames[i];
+      const taskId = `frame:${fr.id}`;
+      const shouldRun = retryTaskIds
+        ? retryTaskIds.has(taskId)
+        : !onlyMissing || !fr.imageAssetId;
+      if (shouldRun) {
+        frameTasks.push({
+          id: taskId,
+          label: `Frame ${i + 1} (${fr.cameraAngle})`,
+          taskKind: "image",
+          noRetryOn429: true,
+          run: async (sig) => {
+            const prevFrame = i > 0 ? workingFrames[i - 1] : undefined;
+            const prevFrameId = prevFrame?.imageAssetId;
+            const prevVisualSummary = prevFrame
+              ? (
+                  prevFrame.engineeredPrompt ||
+                  prevFrame.finalPrompt ||
+                  prevFrame.prompt
+                ).slice(0, 180)
+              : undefined;
+            const assetId = await generateSingleFrame(
+              fr,
+              i,
+              workingChars,
+              prevFrameId,
+              sig,
+              prevVisualSummary
+            );
+            fr.imageAssetId = assetId;
+            setState((prev) => ({
+              ...prev,
+              frames: prev.frames.map((item) =>
+                item.id === fr.id
+                  ? {
+                      ...item,
+                      imageAssetId: assetId,
+                      engineeredPrompt: fr.engineeredPrompt,
+                      engineeredForScenePrompt: fr.engineeredForScenePrompt,
+                      finalPrompt: fr.finalPrompt,
+                      customImagePrompt: undefined,
+                    }
+                  : item
+              ),
+            }));
+          },
+        });
+      }
+    }
+
+    const combinedStates: QueueItemState[] = [
+      ...charTasks.map((t) => ({ id: t.id, label: t.label, status: "waiting" as const, attempt: 0 })),
+      ...frameTasks.map((t) => ({ id: t.id, label: t.label, status: "waiting" as const, attempt: 0 })),
+    ];
+    if (combinedStates.length > 0) {
+      setQueueItems(combinedStates.map((s) => ({ ...s })));
+    }
+    const mergePhaseStates = (phaseItems: QueueItemState[]) => {
+      const byId = new Map(phaseItems.map((it) => [it.id, it]));
+      for (let idx = 0; idx < combinedStates.length; idx++) {
+        const updated = byId.get(combinedStates[idx].id);
+        if (updated) combinedStates[idx] = { ...updated };
+      }
+      setQueueItems(combinedStates.map((s) => ({ ...s })));
+    };
+
     try {
       if (charTasks.length > 0) {
         const res1 = await runQueue(charTasks, {
           concurrency: 2,
           maxRetries: 3,
+          stopOnQuota: true,
           signal: controller.signal,
-          onStateChange: (items) => setQueueItems(items),
+          onStateChange: mergePhaseStates,
         });
         if (res1.cancelled) {
+          for (const s of combinedStates) {
+            if (s.status === "waiting" || s.status === "running") s.status = "cancelled";
+          }
+          setQueueItems(combinedStates.map((s) => ({ ...s })));
           setFrameError("Pembuatan karakter dibatalkan.");
+          return;
+        }
+        if (res1.quotaStopped) {
+          for (const s of combinedStates) {
+            if (s.status === "waiting") {
+              s.status = "cancelled";
+              s.error = "Dihentikan otomatis: kuota gambar habis.";
+            }
+          }
+          setQueueItems(combinedStates.map((s) => ({ ...s })));
+          setFrameError(
+            res1.quotaMessage || CostGuardAgent.friendlyQuotaStopMessage("image")
+          );
           return;
         }
         if (res1.errors.size > 0) {
@@ -560,51 +1173,26 @@ Jika cerita tidak memiliki tokoh manusia/makhluk khusus (misalnya murni foto pro
         }
       }
 
-      // Phase 2: Sequential frames (concurrency 1) so each frame gets the previous frame as continuity reference
-      const frameTasks: QueueTask<void>[] = [];
-      for (let i = 0; i < workingFrames.length; i++) {
-        const fr = workingFrames[i];
-        const taskId = `frame:${fr.id}`;
-        const shouldRun = retryTaskIds
-          ? retryTaskIds.has(taskId)
-          : !onlyMissing || !fr.imageAssetId;
-        if (shouldRun) {
-          frameTasks.push({
-            id: taskId,
-            label: `Frame ${i + 1} (${fr.cameraAngle})`,
-            run: async (sig) => {
-              const prevFrameId = i > 0 ? workingFrames[i - 1].imageAssetId : undefined;
-              const assetId = await generateSingleFrame(
-                fr,
-                i,
-                workingChars,
-                prevFrameId,
-                sig
-              );
-              fr.imageAssetId = assetId;
-              setState((prev) => ({
-                ...prev,
-                frames: prev.frames.map((item) =>
-                  item.id === fr.id ? { ...item, imageAssetId: assetId } : item
-                ),
-              }));
-            },
-          });
-        }
-      }
-
       if (frameTasks.length > 0) {
         const res2 = await runQueue(frameTasks, {
           concurrency: 1,
           maxRetries: 3,
+          stopOnQuota: true,
           signal: controller.signal,
-          onStateChange: (items) => setQueueItems(items),
+          onStateChange: mergePhaseStates,
         });
         if (res2.cancelled) {
           setFrameError("Pembuatan frame dibatalkan.");
-        } else if (res2.errors.size > 0) {
+        } else if (res2.quotaStopped) {
           setFrameError(
-            `${res2.errors.size} frame gagal dibuat. Klik Coba lagi untuk melanjutkan.`
+            res2.quotaMessage || CostGuardAgent.friendlyQuotaStopMessage("image")
+          );
+        } else if (res2.errors.size > 0) {
+          const firstErr = Array.from(res2.errors.values())[0];
+          setFrameError(
+            firstErr
+              ? `${res2.errors.size} frame gagal dibuat (${firstErr}). Klik Coba lagi untuk melanjutkan.`
+              : `${res2.errors.size} frame gagal dibuat. Klik Coba lagi untuk melanjutkan.`
           );
         }
       }
@@ -628,7 +1216,11 @@ Jika cerita tidak memiliki tokoh manusia/makhluk khusus (misalnya murni foto pro
       }));
     } catch (err) {
       setFrameError(
-        err instanceof Error ? err.message : "Gagal membuat ulang lembar karakter."
+        CostGuardAgent.isQuotaExhaustedError(err)
+          ? CostGuardAgent.friendlyQuotaStopMessage("image")
+          : err instanceof Error
+          ? err.message
+          : "Gagal membuat ulang lembar karakter."
       );
     } finally {
       setRegeneratingCharId(null);
@@ -654,28 +1246,103 @@ Jika cerita tidak memiliki tokoh manusia/makhluk khusus (misalnya murni foto pro
   const handleRegenerateFrame = async (frameId: string) => {
     const idx = state.frames.findIndex((f) => f.id === frameId);
     if (idx < 0) return;
+    const fr = state.frames[idx];
+    if (!fr.prompt.trim()) {
+      const msg = `Prompt Engineer gagal: Frame ${idx + 1} belum memiliki prompt adegan.`;
+      setFrameError(msg);
+      setFramePromptErrors((prev) => ({ ...prev, [frameId]: msg }));
+      return;
+    }
+    if (fr.durationSec > 8) {
+      setFrameError(`Frame ${idx + 1}: Durasi ${fr.durationSec} detik melebihi batas 8 detik.`);
+      return;
+    }
     setRegeneratingFrameId(frameId);
     setFrameError("");
     try {
-      const prevAssetId = idx > 0 ? state.frames[idx - 1].imageAssetId : undefined;
+      const prevFrame = idx > 0 ? state.frames[idx - 1] : undefined;
+      const prevAssetId = prevFrame?.imageAssetId;
+      const prevVisualSummary = prevFrame
+        ? (
+            prevFrame.engineeredPrompt ||
+            prevFrame.finalPrompt ||
+            prevFrame.prompt
+          ).slice(0, 180)
+        : undefined;
+      const workingFrame: StoryFrame = { ...fr };
       const assetId = await generateSingleFrame(
-        state.frames[idx],
+        workingFrame,
         idx,
         state.characters,
-        prevAssetId
+        prevAssetId,
+        undefined,
+        prevVisualSummary
       );
       setState((p) => ({
         ...p,
         frames: p.frames.map((f) =>
-          f.id === frameId ? { ...f, imageAssetId: assetId } : f
+          f.id === frameId
+            ? {
+                ...f,
+                imageAssetId: assetId,
+                engineeredPrompt: workingFrame.engineeredPrompt,
+                engineeredForScenePrompt: workingFrame.engineeredForScenePrompt,
+                finalPrompt: workingFrame.finalPrompt,
+                customImagePrompt: undefined,
+              }
+            : f
         ),
       }));
     } catch (err) {
       setFrameError(
-        err instanceof Error ? err.message : "Gagal membuat ulang frame."
+        CostGuardAgent.isQuotaExhaustedError(err)
+          ? CostGuardAgent.friendlyQuotaStopMessage("image")
+          : err instanceof Error
+          ? err.message
+          : "Gagal membuat ulang frame."
       );
     } finally {
       setRegeneratingFrameId(null);
+    }
+  };
+
+  const handleRewriteFramePromptWithAi = async (frameId: string) => {
+    const idx = state.frames.findIndex((f) => f.id === frameId);
+    if (idx < 0) return;
+    const fr = state.frames[idx];
+    if (!fr.prompt.trim()) {
+      const msg =
+        "Prompt Engineer gagal: Isi adegan frame terlebih dahulu sebelum menulis ulang prompt dengan Prompt Engineer AI.";
+      setFrameError(msg);
+      setFramePromptErrors((prev) => ({ ...prev, [frameId]: msg }));
+      return;
+    }
+    setRewritingFrameId(frameId);
+    setFrameError("");
+    try {
+      const prevFrame = idx > 0 ? state.frames[idx - 1] : undefined;
+      const prevVisualSummary = prevFrame
+        ? (
+            prevFrame.engineeredPrompt ||
+            prevFrame.finalPrompt ||
+            prevFrame.prompt
+          ).slice(0, 180)
+        : undefined;
+      const workingFrame: StoryFrame = { ...fr };
+      await composeAndApplyPromptEngineerForFrame({
+        frame: workingFrame,
+        frameIndex: idx,
+        chars: state.characters,
+        prevFrameVisualSummary: prevVisualSummary,
+      });
+    } catch (err) {
+      setFrameError(
+        err instanceof Error
+          ? err.message
+          : "Prompt Engineer gagal: gagal menulis ulang prompt frame."
+      );
+    } finally {
+      setRewritingFrameId(null);
     }
   };
 
@@ -726,6 +1393,88 @@ Jika cerita tidak memiliki tokoh manusia/makhluk khusus (misalnya murni foto pro
     }
   };
 
+  const handleRenderFrameAudioOnly = async (frameId: string) => {
+    const idx = state.frames.findIndex((f) => f.id === frameId);
+    if (idx < 0) return;
+    const fr = state.frames[idx];
+    const narrationText = (fr.narration ?? "").trim();
+    if (!narrationText) {
+      setFrameAudioErrors((prev) => ({
+        ...prev,
+        [frameId]: `Frame ${idx + 1}: Narasi frame kosong — isi narasi sebelum render suara.`,
+      }));
+      return;
+    }
+
+    const resolvedTempo = fr.tempo ?? "sedang";
+    const resolvedVoiceDir =
+      fr.voiceDirection ??
+      VoiceDirectorAgent.normalizeDirection(undefined, resolvedTempo, {
+        sceneIndex: idx,
+        text: narrationText,
+      });
+    const voicePreset = resolveNarratedVoicePreset();
+    const ttsStylePrompt = VoiceDirectorAgent.buildTtsStylePrompt({
+      baseVoiceHint: voicePreset.styleHint,
+      language: normalizeLanguageOption(state.language),
+      direction: resolvedVoiceDir,
+    });
+
+    setRenderingAudioFrameId(frameId);
+    setFrameAudioErrors((prev) => {
+      const next = { ...prev };
+      delete next[frameId];
+      return next;
+    });
+
+    try {
+      const { wavBlob, voiceApplied, stylePromptApplied } = await generateTts({
+        text: narrationText,
+        voiceName: voicePreset.engineVoiceId,
+        stylePrompt: ttsStylePrompt,
+      });
+      const padded = await appendSilenceToWavBlob(
+        wavBlob,
+        resolvedVoiceDir.pauseSec ?? 0.35
+      );
+      const assetId = await saveAssetBlob(padded.wavBlob, "audio");
+      await addToLibrary({
+        title: `${state.title.trim() || "Storyboard"} — Suara Frame ${idx + 1}`,
+        tool: "storyboard",
+        kind: "audio",
+        assetId,
+        durationSec: padded.durationSec,
+      }).catch(() => {});
+      setState((prev) => ({
+        ...prev,
+        frames: prev.frames.map((item) =>
+          item.id === frameId
+            ? {
+                ...item,
+                voiceDirection: resolvedVoiceDir,
+                audioAssetId: assetId,
+                actualAudioSec: padded.durationSec,
+                renderedNarration: narrationText,
+                voiceApplied,
+                stylePromptApplied,
+                renderedVoiceName: voicePreset.engineVoiceId,
+                renderedStylePrompt: ttsStylePrompt,
+              }
+            : item
+        ),
+      }));
+    } catch (err) {
+      const msg = CostGuardAgent.isQuotaExhaustedError(err)
+        ? CostGuardAgent.friendlyQuotaStopMessage("tts")
+        : err instanceof Error
+        ? err.message
+        : "Gagal merender suara frame ini.";
+      setFrameAudioErrors((prev) => ({ ...prev, [frameId]: msg }));
+    } finally {
+      setRenderingAudioFrameId(null);
+    }
+  };
+
   const handleUploadMusic = async (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -739,6 +1488,10 @@ Jika cerita tidak memiliki tokoh manusia/makhluk khusus (misalnya murni foto pro
   };
 
   const handleRequestBuildVideo = async () => {
+    if (!AI_VIDEO_ENABLED && state.videoMode === "ai") {
+      setVideoError(AI_VIDEO_DISABLED_MESSAGE);
+      return;
+    }
     const est = estimateStoryboardVideoCost(state.frames.length, state.videoMode);
     const limitCheck = await checkSessionCostLimit(est.score);
     if (est.requiresConfirmation || limitCheck.exceeded) {
@@ -752,6 +1505,11 @@ Jika cerita tidak memiliki tokoh manusia/makhluk khusus (misalnya murni foto pro
   };
 
   const executeBuildVideo = async (retryTaskIds?: Set<string>) => {
+    if (!AI_VIDEO_ENABLED && state.videoMode === "ai") {
+      setConfirmOpen(false);
+      setVideoError(AI_VIDEO_DISABLED_MESSAGE);
+      return;
+    }
     setConfirmOpen(false);
     setVideoError("");
     setAiVideoUnavailableMsg("");
@@ -773,6 +1531,7 @@ Jika cerita tidak memiliki tokoh manusia/makhluk khusus (misalnya murni foto pro
             tasks.push({
               id: taskId,
               label: `Klip Video AI Frame ${i + 1}`,
+              taskKind: "video",
               maxRetries: 1,
               noRetryOn429: true,
               retryDelayMs: 5000,
@@ -784,14 +1543,46 @@ Jika cerita tidak memiliki tokoh manusia/makhluk khusus (misalnya murni foto pro
                 if (!imgAsset?.blob) {
                   throw new Error(`Berkas gambar Frame ${i + 1} tidak ditemukan.`);
                 }
+                const bundle = buildFramePromptBundle(fr, i, state.characters);
+                const bibleForFrame = buildStoryBibleFromState(state.characters);
+                const internalVideoPrompt =
+                  selectedVideoModelSpec.id === DEFAULT_TARGET_VIDEO_MODEL
+                    ? bundle.videoPrompt
+                    : PromptEngineerAgent.formatMotionPromptForModel({
+                        model: DEFAULT_TARGET_VIDEO_MODEL,
+                        subjectAndAction: fr.prompt,
+                        characters: bibleForFrame.characters,
+                        focusCharacterNames: ConsistencyGuardAgent.detectRelevantCharacters(
+                          bibleForFrame,
+                          [fr.prompt]
+                        ),
+                        camera: fr.cameraAngle,
+                        cameraMotion: fr.cameraMotion,
+                        tempo: fr.tempo ?? "sedang",
+                        durationSec: fr.durationSec,
+                        location: bundle.resolvedLocation,
+                        lighting: state.lighting,
+                        styleName: selectedStyle.name,
+                        styleSentence: bundle.effectiveStyleSentence || selectedStyle.styleSentence,
+                        visualDirection: state.visualDirection,
+                        language: normalizeLanguageOption(state.language),
+                      }).videoPrompt;
                 const { blob } = await generateVideoFromImage({
-                  prompt: `${fr.cameraAngle}. ${fr.prompt}. Smooth cinematic motion, consistent character and lighting.`,
+                  prompt: internalVideoPrompt,
                   imageBlob: imgAsset.blob,
                   aspectRatio: state.format,
                   durationSeconds: state.aiClipDurationSec,
                   signal: sig,
                 });
                 const vidAssetId = await saveAssetBlob(blob, "video");
+                await addToLibrary({
+                  title: `${state.title.trim() || "Storyboard"} — Klip Video Frame ${i + 1}`,
+                  tool: "storyboard",
+                  kind: "video",
+                  assetId: vidAssetId,
+                  durationSec: state.aiClipDurationSec,
+                  aspectRatio: state.format,
+                }).catch(() => {});
                 fr.aiVideoAssetId = vidAssetId;
                 setState((p) => ({
                   ...p,
@@ -808,11 +1599,18 @@ Jika cerita tidak memiliki tokoh manusia/makhluk khusus (misalnya murni foto pro
           const res = await runQueue(tasks, {
             concurrency: 2,
             maxRetries: 1,
+            stopOnQuota: true,
             signal: controller.signal,
             onStateChange: (items) => setVideoQueueItems(items),
           });
           if (res.cancelled) {
             setVideoError("Pembuatan klip Video AI dibatalkan.");
+            return;
+          }
+          if (res.quotaStopped) {
+            setVideoError(
+              res.quotaMessage || CostGuardAgent.friendlyQuotaStopMessage("video")
+            );
             return;
           }
           if (res.errors.size > 0) {
@@ -854,7 +1652,7 @@ Jika cerita tidak memiliki tokoh manusia/makhluk khusus (misalnya murni foto pro
             id: fr.id,
             kind: "image",
             blob: imgAsset.blob,
-            durationSec: fr.durationSec || 4,
+            durationSec: fr.durationSec || DEFAULT_FRAME_DURATION,
             motion: pickRandomMotion(i),
           });
         }
@@ -881,6 +1679,20 @@ Jika cerita tidak memiliki tokoh manusia/makhluk khusus (misalnya murni foto pro
       );
 
       const finalId = await saveAssetBlob(output.blob, "video");
+      let autoSavedAssetId: string | undefined;
+      try {
+        await addToLibrary({
+          title: state.title || "Storyboard Video",
+          tool: "storyboard",
+          kind: "video",
+          assetId: finalId,
+          durationSec: output.durationSec,
+          aspectRatio: state.format,
+        });
+        autoSavedAssetId = finalId;
+      } catch {
+        // Auto-save error must not block previewing rendered video
+      }
       setFinalVideoBlob(output.blob);
       setTabInterrupted(Boolean(output.tabInterrupted));
       setState((p) => ({
@@ -888,6 +1700,7 @@ Jika cerita tidak memiliki tokoh manusia/makhluk khusus (misalnya murni foto pro
         finalVideoAssetId: finalId,
         finalVideoExt: output.extension,
         finalVideoDurationSec: output.durationSec,
+        savedVideoAssetId: autoSavedAssetId ?? p.savedVideoAssetId,
       }));
     } catch (err) {
       if (err instanceof AiApiError && err.unavailable) {
@@ -903,9 +1716,9 @@ Jika cerita tidak memiliki tokoh manusia/makhluk khusus (misalnya murni foto pro
   };
 
   const handleSaveToLibrary = async (blob: Blob, ext: "mp4" | "webm") => {
-    const assetId = await saveAssetBlob(blob, "video");
+    const assetId = state.finalVideoAssetId ?? (await saveAssetBlob(blob, "video"));
     await addToLibrary({
-      title: state.title || "Storyboard Video",
+      title: state.title.trim() || "Storyboard Video",
       tool: "storyboard",
       kind: "video",
       assetId,
@@ -916,6 +1729,7 @@ Jika cerita tidak memiliki tokoh manusia/makhluk khusus (misalnya murni foto pro
       ...p,
       finalVideoAssetId: assetId,
       finalVideoExt: ext,
+      savedVideoAssetId: assetId,
     }));
   };
 
@@ -926,9 +1740,17 @@ Jika cerita tidak memiliki tokoh manusia/makhluk khusus (misalnya murni foto pro
   const frameCostEstimate = (() => {
     const missingChars = state.characters.filter((c) => !c.sheetAssetId).length;
     const missingFrames = state.frames.filter((f) => !f.imageAssetId).length;
-    const c = missingChars > 0 ? missingChars : state.characters.length;
-    const f = missingFrames > 0 ? missingFrames : state.frames.length;
-    return estimateStoryboardFramesCost(c, f);
+    const hasMissing = missingChars > 0 || missingFrames > 0;
+    const c = hasMissing ? missingChars : state.characters.length;
+    const f = hasMissing ? missingFrames : state.frames.length;
+    const base = estimateStoryboardFramesCost(c, f);
+    if (imageProviderStatus.isDeepInfra && base.totalCalls > 0) {
+      return {
+        ...base,
+        label: `${base.label} ${imageProviderStatus.costSuffix(base.totalCalls)}`,
+      };
+    }
+    return base;
   })();
 
   const videoCostEstimate = estimateStoryboardVideoCost(
@@ -942,18 +1764,34 @@ Jika cerita tidak memiliki tokoh manusia/makhluk khusus (misalnya murni foto pro
         title="Storyboard"
         subtitle="Bangun buku karakter konsisten dan rangkaian frame berkesinambungan dari ide hingga video."
         steps={[
-          { number: 1, label: "Cerita" },
-          { number: 2, label: "Frame" },
-          { number: 3, label: "Video" },
+          { number: 1, label: "Script" },
+          { number: 2, label: "Frames" },
+          {
+            number: 3,
+            label: "Video",
+            disabled: !AI_VIDEO_ENABLED,
+            disabledReason: AI_VIDEO_DISABLED_MESSAGE,
+          },
         ]}
         currentStep={state.step}
         maxReachableStep={maxStep}
-        onStepClick={(num) => setState((p) => ({ ...p, step: num as 1 | 2 | 3 }))}
+        onStepClick={(num) => {
+          if (num === 3 && !AI_VIDEO_ENABLED) return;
+          setState((p) => ({ ...p, step: num as 1 | 2 | 3 }));
+        }}
+        onBack={onBackToHub}
+        backLabel="← Story Studio"
       />
+      {!AI_VIDEO_ENABLED && (
+        <div className="rounded-xl bg-amber-500/10 border border-amber-500/25 px-4 py-2.5 flex items-center gap-2 text-xs text-amber-200">
+          <Lock className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+          <span>Langkah 3 Video terkunci: {AI_VIDEO_DISABLED_MESSAGE}</span>
+        </div>
+      )}
 
       {state.step === 1 && (
         <div className="rounded-2xl bg-[#11141B] border border-white/8 p-6 space-y-6">
-          <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-start justify-between gap-3">
             <div className="inline-flex p-1 rounded-xl bg-[#090B0F] border border-white/8">
               <button
                 type="button"
@@ -964,11 +1802,17 @@ Jika cerita tidak memiliki tokoh manusia/makhluk khusus (misalnya murni foto pro
                     : "text-zinc-400 hover:text-zinc-200"
                 }`}
               >
-                Otomatis
+                Auto
               </button>
               <button
                 type="button"
-                onClick={() => setState((p) => ({ ...p, tab: "manual" }))}
+                onClick={() =>
+                  setState((p) => ({
+                    ...p,
+                    tab: "manual",
+                    manualScenes: resizeManualScenes(p.manualScenes, p.frameCount),
+                  }))
+                }
                 className={`px-4 py-1.5 rounded-lg text-sm font-medium transition-colors whitespace-nowrap shrink-0 ${
                   state.tab === "manual"
                     ? "bg-blue-600 text-white"
@@ -979,131 +1823,218 @@ Jika cerita tidak memiliki tokoh manusia/makhluk khusus (misalnya murni foto pro
               </button>
             </div>
 
-            {state.frames.length > 0 && (
-              <button
-                type="button"
-                onClick={handleResetProject}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium text-zinc-400 hover:text-zinc-200 hover:bg-white/6 transition-colors whitespace-nowrap shrink-0"
-              >
-                <RotateCcw className="w-3.5 h-3.5" />
-                <span>Proyek baru</span>
-              </button>
-            )}
+            <div className="flex flex-wrap items-start gap-2">
+              <ScriptUploadButton
+                onExtracted={(text) => {
+                  setUploadError("");
+                  setPlanError("");
+                  setState((p) => ({
+                    ...p,
+                    storyDescription: text,
+                    tab: "auto",
+                  }));
+                }}
+                onError={setUploadError}
+              />
+              {state.frames.length > 0 && (
+                <button
+                  type="button"
+                  onClick={handleResetProject}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium text-zinc-400 hover:text-zinc-200 hover:bg-white/6 transition-colors whitespace-nowrap shrink-0"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  <span>Proyek baru</span>
+                </button>
+              )}
+            </div>
           </div>
 
+          {uploadError && (
+            <p className="text-xs text-rose-300 bg-rose-500/10 border border-rose-500/20 rounded-lg px-3 py-2">
+              {uploadError}
+            </p>
+          )}
+
           {state.tab === "auto" ? (
-            <div>
-              <label className="block text-sm font-medium text-zinc-200 mb-2">
-                Ceritakan kisah, suasana, dan aksinya
-              </label>
+            <div className="space-y-2.5">
+              <div className="flex flex-wrap items-baseline justify-between gap-2">
+                <label className="block text-sm font-medium text-zinc-200">
+                  Ceritakan kisah, suasana, dan aksinya
+                </label>
+                <span className="text-xs text-zinc-400">
+                  Tulis ceritanya agak detail (sekitar beberapa ratus karakter sudah cukup)
+                </span>
+              </div>
               <textarea
-                rows={5}
+                rows={6}
                 value={state.storyDescription}
                 onChange={(e) =>
                   setState((p) => ({ ...p, storyDescription: e.target.value }))
                 }
-                placeholder="Misalnya: Seorang kurir sepeda malam hari di Jakarta menemukan paket bersinar di gang hujan..."
+                placeholder="Misalnya: Pagi hari yang hangat di rumah kayu yang tenang, seekor kucing oren muda bernama Mochi baru terbangun di atas kasur lembut di kamarnya. Ia menguap lebar dengan mata masih setengah terpejam terkena cahaya matahari pagi dari jendela. Karena lapar, Mochi berjalan melangkah pelan dengan empat kaki menyusuri lantai menuju dapur dengan ekor terangkat, sementara mangkuk putih kosongnya terlihat di kejauhan lantai dapur. Tak lama kemudian pemiliknya datang membawa sepiring ikan segar, dan Mochi pun melompat gembira ke udara menyambut sarapannya."
                 className="w-full rounded-xl bg-[#090B0F] border border-white/10 px-4 py-3 text-sm text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-blue-500 leading-relaxed"
               />
-            </div>
-          ) : (
-            <div className="space-y-3">
-              <div className="flex items-center justify-between">
-                <label className="text-sm font-medium text-zinc-200">
-                  Urutan adegan manual ({state.manualScenes.length}/8)
-                </label>
-                {state.manualScenes.length < 8 && (
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <p className="text-zinc-400">
+                  Semakin detail ceritamu, semakin sedikit AI mengarang sendiri.
+                </p>
+                <span className="font-mono tabular-nums text-zinc-300 shrink-0">
+                  {state.storyDescription.length} karakter
+                </span>
+              </div>
+              {state.storyDescription.trim().length > 0 &&
+                state.storyDescription.trim().length < 200 && (
+                  <div className="rounded-lg bg-amber-500/10 border border-amber-500/25 px-3 py-2 text-xs text-amber-200">
+                    Terlalu pendek — AI bakal banyak ngarang sendiri.
+                  </div>
+                )}
+              <details className="rounded-xl bg-[#090B0F]/70 border border-white/8 px-3.5 py-2.5 text-xs text-zinc-400">
+                <summary className="cursor-pointer select-none text-zinc-300 font-medium">
+                  Lihat contoh cerita detail (siapa, di mana, terjadi apa, suasana)
+                </summary>
+                <div className="mt-2 space-y-2 leading-relaxed">
+                  <p className="text-zinc-300">
+                    Pagi hari yang hangat di rumah kayu yang tenang, seekor kucing oren muda bernama Mochi baru terbangun di atas kasur lembut di kamarnya. Ia menguap lebar dengan mata masih setengah terpejam terkena cahaya matahari pagi dari jendela. Karena lapar, Mochi berjalan melangkah pelan dengan empat kaki menyusuri lantai menuju dapur dengan ekor terangkat, sementara mangkuk putih kosongnya terlihat di kejauhan lantai dapur. Tak lama kemudian pemiliknya datang membawa sepiring ikan segar, dan Mochi pun melompat gembira ke udara menyambut sarapannya.
+                  </p>
                   <button
                     type="button"
                     onClick={() =>
                       setState((p) => ({
                         ...p,
-                        manualScenes: [...p.manualScenes, ""],
-                        frameCount: p.manualScenes.length + 1,
+                        storyDescription:
+                          "Pagi hari yang hangat di rumah kayu yang tenang, seekor kucing oren muda bernama Mochi baru terbangun di atas kasur lembut di kamarnya. Ia menguap lebar dengan mata masih setengah terpejam terkena cahaya matahari pagi dari jendela. Karena lapar, Mochi berjalan melangkah pelan dengan empat kaki menyusuri lantai menuju dapur dengan ekor terangkat, sementara mangkuk putih kosongnya terlihat di kejauhan lantai dapur. Tak lama kemudian pemiliknya datang membawa sepiring ikan segar, dan Mochi pun melompat gembira ke udara menyambut sarapannya.",
                       }))
                     }
-                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-medium bg-white/6 text-zinc-200 hover:bg-white/10 transition-colors whitespace-nowrap shrink-0"
+                    className="px-2.5 py-1 rounded-md bg-white/8 hover:bg-white/14 text-zinc-200 text-[11px] font-medium transition-colors"
                   >
-                    <Plus className="w-3.5 h-3.5" />
-                    <span>Tambah adegan</span>
+                    Pakai contoh cerita ini
                   </button>
-                )}
+                </div>
+              </details>
+            </div>
+          ) : (
+            <div className="space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <label className="text-sm font-medium text-zinc-200">
+                  Adegan manual per frame ({state.frameCount} frame)
+                </label>
+                <span className="text-xs text-zinc-400">
+                  Ubah slider Frames di bawah (1–8) untuk menyesuaikan jumlah kolom frame.
+                </span>
               </div>
 
               <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                {state.manualScenes.map((val, idx) => (
-                  <div key={idx} className="relative">
-                    <div className="flex items-center justify-between mb-1">
-                      <span className="text-xs font-medium text-zinc-400 font-mono tabular-nums">
-                        Apa yang terjadi di adegan {idx + 1}
-                      </span>
-                      {state.manualScenes.length > 2 && (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setState((p) => {
-                              const next = p.manualScenes.filter((_, i) => i !== idx);
-                              return {
-                                ...p,
-                                manualScenes: next,
-                                frameCount: next.length,
-                              };
-                            })
-                          }
-                          className="text-xs text-zinc-500 hover:text-rose-400"
-                        >
-                          Hapus
-                        </button>
-                      )}
+                {resizeManualScenes(state.manualScenes, state.frameCount).map(
+                  (val, idx) => (
+                    <div key={idx} className="relative">
+                      <div className="flex items-center justify-between mb-1">
+                        <span className="text-xs font-medium text-zinc-400 font-mono tabular-nums">
+                          Frame {idx + 1}
+                        </span>
+                      </div>
+                      <textarea
+                        rows={2}
+                        value={val}
+                        onChange={(e) =>
+                          setState((p) => {
+                            const synced = resizeManualScenes(
+                              p.manualScenes,
+                              p.frameCount
+                            );
+                            synced[idx] = e.target.value;
+                            return { ...p, manualScenes: synced };
+                          })
+                        }
+                        placeholder={`Apa yang terjadi di frame ${idx + 1}...`}
+                        className="w-full rounded-lg bg-[#090B0F] border border-white/10 px-3 py-2 text-sm text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-blue-500"
+                      />
                     </div>
-                    <textarea
-                      rows={2}
-                      value={val}
-                      onChange={(e) =>
-                        setState((p) => ({
-                          ...p,
-                          manualScenes: p.manualScenes.map((item, i) =>
-                            i === idx ? e.target.value : item
-                          ),
-                        }))
-                      }
-                      placeholder={`Apa yang terjadi di adegan ${idx + 1}...`}
-                      className="w-full rounded-lg bg-[#090B0F] border border-white/10 px-3 py-2 text-sm text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-blue-500"
-                    />
-                  </div>
-                ))}
+                  )
+                )}
               </div>
             </div>
           )}
 
-          {/* Reference images */}
+          {/* Reference images (up to 4 uploaded, up to 10 combined sent) */}
+          {(() => {
+            const readySheetCount = state.characters.filter((c) => Boolean(c.sheetAssetId)).length;
+            const sheetEstimateCount =
+              readySheetCount > 0 ? readySheetCount : state.characters.length;
+            const prevFrameRefCount = state.frameCount > 1 ? 1 : 0;
+            const combinedStep1Refs = Math.min(
+              10,
+              sheetEstimateCount + state.userReferences.length + prevFrameRefCount
+            );
+            return (
           <div className="space-y-2.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <div>
+              <div className="space-y-0.5">
                 <span className="block text-sm font-medium text-zinc-200">
-                  Gambar referensi karakter atau lokasi ({state.userReferences.length}/3)
+                  Gambar referensi karakter atau lokasi
                 </span>
-                <span className="text-xs text-zinc-400">
-                  Opsional — unggah sampai 3 gambar agar wajah atau suasana tetap terjaga.
+                <span className="block text-xs text-zinc-400">
+                  Unggahan saya: <span className="font-mono text-zinc-200">{state.userReferences.length}/4</span> (opsional).
+                  Saat generate frame: lembar karakter{" "}
+                  <span className="font-mono text-zinc-200">{sheetEstimateCount}</span> + unggahan saya{" "}
+                  <span className="font-mono text-zinc-200">{state.userReferences.length}/4</span> + frame sebelumnya{" "}
+                  <span className="font-mono text-zinc-200">{prevFrameRefCount}</span> — total dikirim{" "}
+                  <span className="font-mono text-sky-300 font-semibold">{combinedStep1Refs}/10</span>.
+                </span>
+                <span className="block text-[11px] text-sky-300/90">
+                  Urutan pengiriman (maks. 10 gambar ke model): 1) lembar karakter, 2) unggahan saya (maks. 4), 3) frame sebelumnya.
                 </span>
               </div>
-              {state.userReferences.length < 3 && (
-                <label className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-medium bg-white/6 text-zinc-200 border border-white/10 hover:bg-white/10 cursor-pointer transition-colors whitespace-nowrap shrink-0">
+              {state.userReferences.length >= 4 ? (
+                <button
+                  type="button"
+                  aria-label="References"
+                  title="Maksimal 4 unggahan referensi"
+                  onClick={() =>
+                    setReferenceError(
+                      "Maksimal 4 gambar referensi unggahan — hapus salah satu dulu untuk menambah yang baru."
+                    )
+                  }
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-medium bg-white/6 border border-white/10 text-zinc-300 hover:bg-white/10 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                >
                   <ImagePlus className="w-4 h-4" />
-                  <span>Tambah referensi</span>
+                  <span>Unggahan ({state.userReferences.length}/4) · Total {combinedStep1Refs}/10</span>
+                </button>
+              ) : (
+                <div className="relative overflow-hidden inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-medium bg-white/6 border border-white/10 text-zinc-200 hover:bg-white/10 focus-within:ring-2 focus-within:ring-blue-500 focus-within:border-blue-400 transition-colors whitespace-nowrap shrink-0 cursor-pointer">
+                  <span
+                    aria-hidden="true"
+                    className="inline-flex items-center gap-1.5 pointer-events-none select-none"
+                  >
+                    <ImagePlus className="w-4 h-4" />
+                    <span>Unggahan ({state.userReferences.length}/4) · Total {combinedStep1Refs}/10</span>
+                  </span>
                   <input
                     type="file"
+                    aria-label="References"
+                    title="References"
                     accept="image/*"
                     multiple
-                    className="hidden"
+                    onClick={(e) => {
+                      e.currentTarget.value = "";
+                    }}
                     onChange={handleAddReferences}
+                    className="absolute inset-0 z-10 w-full h-full min-w-0 opacity-0 cursor-pointer text-[0px] file:cursor-pointer"
                   />
-                </label>
+                </div>
               )}
             </div>
 
+            {referenceError && (
+              <p
+                role="alert"
+                className="text-xs text-amber-200 bg-amber-500/10 border border-amber-500/25 rounded-lg px-3 py-2"
+              >
+                {referenceError}
+              </p>
+            )}
+
             {state.userReferences.length > 0 && (
-              <div className="grid grid-cols-3 gap-3 max-w-lg">
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 max-w-2xl">
                 {state.userReferences.map((ref) => (
                   <div
                     key={ref.id}
@@ -1127,19 +2058,26 @@ Jika cerita tidak memiliki tokoh manusia/makhluk khusus (misalnya murni foto pro
               </div>
             )}
           </div>
+            );
+          })()}
 
           <StylePicker
-            label="Gaya visual"
+            label="Style"
             options={STORYBOARD_STYLES}
             selectedId={state.styleId}
             onChange={(styleId) => setState((p) => ({ ...p, styleId }))}
           />
 
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
             <div>
-              <label className="block text-sm font-medium text-zinc-200 mb-2">
-                Preset
-              </label>
+              <div className="flex items-center justify-between mb-2">
+                <label className="text-sm font-medium text-zinc-200">
+                  Preset
+                </label>
+                <span className="text-[11px] text-zinc-400">
+                  Gaya (Auto &amp; Manual)
+                </span>
+              </div>
               <div className="grid grid-cols-2 gap-2">
                 {STORYBOARD_PRESETS.map((preset) => (
                   <button
@@ -1156,19 +2094,24 @@ Jika cerita tidak memiliki tokoh manusia/makhluk khusus (misalnya murni foto pro
                   </button>
                 ))}
               </div>
+              {state.tab === "manual" && (
+                <p className="mt-1.5 text-[11px] text-zinc-400 leading-snug">
+                  Preset tetap dipakai untuk gaya; urutan adegan mengikuti cerita persis.
+                </p>
+              )}
             </div>
 
             <div>
               <label className="block text-sm font-medium text-zinc-200 mb-2">
-                Format rasio
+                Format
               </label>
-              <div className="grid grid-cols-3 gap-2">
-                {(["16:9", "9:16", "1:1"] as AspectFormat[]).map((fmt) => (
+              <div className="grid grid-cols-2 gap-2">
+                {STORYBOARD_FORMATS.map((fmt) => (
                   <button
                     key={fmt}
                     type="button"
                     onClick={() => setState((p) => ({ ...p, format: fmt }))}
-                    className={`px-3 py-2 rounded-lg text-xs font-mono font-medium border transition-colors ${
+                    className={`px-2.5 py-2 rounded-lg text-xs font-mono font-medium border transition-colors ${
                       state.format === fmt
                         ? "bg-blue-600/20 border-blue-500/60 text-blue-300"
                         : "bg-[#090B0F] border-white/8 text-zinc-300 hover:border-white/18"
@@ -1180,31 +2123,146 @@ Jika cerita tidak memiliki tokoh manusia/makhluk khusus (misalnya murni foto pro
               </div>
             </div>
 
-            {state.tab === "auto" && (
-              <div>
-                <div className="flex items-center justify-between mb-2">
-                  <label className="text-sm font-medium text-zinc-200">
-                    Jumlah frame
+            <div>
+              <div className="flex items-center justify-between mb-2">
+                <label
+                  htmlFor="step1-frame-count"
+                  className="text-sm font-medium text-zinc-200"
+                >
+                  Jumlah frame: {state.frameCount} (min 1, maks 8)
+                </label>
+              </div>
+              <input
+                id="step1-frame-count"
+                type="range"
+                min={1}
+                max={8}
+                value={state.frameCount}
+                onChange={(e) => {
+                  const nextCount = Number(e.target.value);
+                  setState((p) => ({
+                    ...p,
+                    frameCount: nextCount,
+                    manualScenes: resizeManualScenes(p.manualScenes, nextCount),
+                  }));
+                }}
+                className="w-full accent-blue-500 mt-2"
+              />
+              <div className="relative h-5 text-[11px] font-mono text-zinc-500 mt-1">
+                <span className="absolute left-0">1</span>
+                <span
+                  className="absolute -translate-x-1/2 text-zinc-400"
+                  style={{ left: "71.43%" }}
+                >
+                  6 (default)
+                </span>
+                <span className="absolute right-0">8</span>
+              </div>
+            </div>
+
+            <div>
+              <div className="flex items-center justify-between mb-2">
+                <label
+                  htmlFor="step1-default-duration"
+                  className="text-sm font-medium text-zinc-200"
+                >
+                  Durasi/frame
+                </label>
+                <span className="text-sm font-mono tabular-nums text-blue-300">
+                  {state.defaultFrameDurationSec} dtk
+                </span>
+              </div>
+              <input
+                id="step1-default-duration"
+                type="range"
+                min={5}
+                max={8}
+                step={0.5}
+                value={state.defaultFrameDurationSec}
+                onChange={(e) => {
+                  const v = Number(e.target.value);
+                  setState((p) => ({
+                    ...p,
+                    defaultFrameDurationSec: Number.isFinite(v)
+                      ? Math.min(8, Math.max(5, v))
+                      : DEFAULT_FRAME_DURATION,
+                  }));
+                }}
+                className="w-full accent-blue-500 mt-2"
+              />
+              <div className="flex items-center justify-between text-[11px] font-mono text-zinc-500 mt-1">
+                <span>5 (default)</span>
+                <span>8 dtk</span>
+              </div>
+            </div>
+          </div>
+
+          <div className="border-t border-white/8 pt-4">
+            <button
+              type="button"
+              onClick={() => setMoreOpen((v) => !v)}
+              className="inline-flex items-center gap-2 text-sm font-medium text-zinc-200 hover:text-white transition-colors"
+            >
+              {moreOpen ? (
+                <ChevronUp className="w-4 h-4 text-zinc-400" />
+              ) : (
+                <ChevronDown className="w-4 h-4 text-zinc-400" />
+              )}
+              <span>Lainnya (Language & Visual direction)</span>
+            </button>
+
+            {moreOpen && (
+              <div className="mt-4 grid grid-cols-1 md:grid-cols-2 gap-4">
+                <div>
+                  <label className="block text-xs font-medium text-zinc-400 mb-1.5">
+                    Language / Bahasa
                   </label>
-                  <span className="text-sm font-mono tabular-nums text-blue-300">
-                    {state.frameCount} frame
+                  <select
+                    value={normalizeLanguageOption(state.language)}
+                    onChange={(e) =>
+                      setState((p) => ({
+                        ...p,
+                        language: normalizeLanguageOption(e.target.value),
+                      }))
+                    }
+                    className="w-full rounded-lg bg-[#090B0F] border border-white/10 px-3 py-2 text-sm text-zinc-100 focus:outline-none focus:border-blue-500"
+                  >
+                    {SUPPORTED_LANGUAGES.map((lang) => (
+                      <option key={lang} value={lang}>
+                        {lang}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-zinc-400 mb-1.5">
+                    Visual direction (opsional)
+                  </label>
+                  <input
+                    type="text"
+                    value={state.visualDirection ?? ""}
+                    onChange={(e) =>
+                      setState((p) => ({ ...p, visualDirection: e.target.value }))
+                    }
+                    placeholder="cahaya sore hangat, palet teal lembut"
+                    className="w-full rounded-lg bg-[#090B0F] border border-white/10 px-3 py-2 text-sm text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-blue-500"
+                  />
+                </div>
+
+                <label className="md:col-span-2 inline-flex items-center gap-2 text-xs text-zinc-300 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={state.useSharedBible ?? true}
+                    onChange={(e) =>
+                      setState((p) => ({ ...p, useSharedBible: e.target.checked }))
+                    }
+                    className="accent-blue-500 rounded"
+                  />
+                  <span>
+                    Ikuti Buku Karakter &amp; Lokasi Bersama (jika sudah dibuat di tab lain)
                   </span>
-                </div>
-                <input
-                  type="range"
-                  min={2}
-                  max={8}
-                  value={state.frameCount}
-                  onChange={(e) =>
-                    setState((p) => ({ ...p, frameCount: Number(e.target.value) }))
-                  }
-                  className="w-full accent-blue-500 mt-2"
-                />
-                <div className="flex justify-between text-[11px] font-mono text-zinc-500 mt-1">
-                  <span>2</span>
-                  <span>6 (default)</span>
-                  <span>8</span>
-                </div>
+                </label>
               </div>
             )}
           </div>
@@ -1219,14 +2277,16 @@ Jika cerita tidak memiliki tokoh manusia/makhluk khusus (misalnya murni foto pro
             <div className="rounded-xl bg-rose-500/10 border border-rose-500/25 px-4 py-3 space-y-2">
               <div className="flex items-center justify-between gap-3">
                 <p className="text-sm text-rose-300">{planError}</p>
-                <button
-                  type="button"
-                  disabled={planning}
-                  onClick={handlePlanFrames}
-                  className="px-3 py-1 rounded-lg text-xs font-medium bg-rose-500/20 text-rose-200 hover:bg-rose-500/30 disabled:opacity-50 whitespace-nowrap shrink-0"
-                >
-                  {planning ? "Mencoba..." : "Coba lagi"}
-                </button>
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    disabled={planning}
+                    onClick={handlePlanFrames}
+                    className="px-3 py-1 rounded-lg text-xs font-medium bg-rose-500/20 text-rose-200 hover:bg-rose-500/30 disabled:opacity-50 whitespace-nowrap shrink-0"
+                  >
+                    {planning ? "Mencoba..." : "Coba lagi"}
+                  </button>
+                </div>
               </div>
               {planErrorDetail && (
                 <details className="text-xs text-rose-200/80">
@@ -1241,7 +2301,28 @@ Jika cerita tidak memiliki tokoh manusia/makhluk khusus (misalnya murni foto pro
 
           <div className="flex flex-wrap items-center justify-between gap-4 pt-2 border-t border-white/8">
             <p className="text-xs text-zinc-400">
-              AI menyusun buku karakter, pencahayaan, dan rencana frame berurutan agar mudah diperiksa sebelum menggambar.
+              {(() => {
+                const targetCount = state.frameCount;
+                const stage1MinCalls = 2 + targetCount;
+                const stage1MaxCalls = 3 + targetCount;
+                const stage1MinScore = calculateCostScore({ text: stage1MinCalls });
+                const stage1MaxScore = calculateCostScore({ text: stage1MaxCalls });
+                const stage2MinScore = calculateCostScore({ image: targetCount });
+                const stage2UsdEst = formatDeepInfraEstimateUsd(
+                  targetCount,
+                  imageProviderStatus.mode,
+                  imageProviderStatus.megapixels
+                );
+                const perCharUsdEst = formatDeepInfraEstimateUsd(
+                  1,
+                  imageProviderStatus.mode,
+                  imageProviderStatus.megapixels
+                );
+                const actualNote = state.lastPlanTextCalls
+                  ? ` (rencana terakhir memakai ${state.lastPlanTextCalls} panggilan · skor ${formatCostScore(calculateCostScore({ text: state.lastPlanTextCalls }))})`
+                  : "";
+                return `Langkah 1 memakai 2–3 panggilan Penulis Cerita + ${targetCount} panggilan Prompt Engineer AI = ${stage1MinCalls}–${stage1MaxCalls} panggilan teks (perkiraan skor biaya ${formatCostScore(stage1MinScore)}–${formatCostScore(stage1MaxScore)})${actualNote}. Perkiraan tahap 2 untuk ${targetCount} frame: minimal skor biaya ${formatCostScore(stage2MinScore)} (${stage2UsdEst}; +1 skor / ${perCharUsdEst} per karakter).`;
+              })()}
             </p>
             <button
               type="button"
@@ -1257,7 +2338,7 @@ Jika cerita tidak memiliki tokoh manusia/makhluk khusus (misalnya murni foto pro
               <span>
                 {planning
                   ? "Merencanakan frame..."
-                  : estimateTextPlanCost("Rencanakan frame (~1 panggilan AI)").label}
+                  : estimateTextPlanCost("Rencanakan frame", state.frameCount).label}
               </span>
             </button>
           </div>
@@ -1304,9 +2385,20 @@ Jika cerita tidak memiliki tokoh manusia/makhluk khusus (misalnya murni foto pro
               )}
               <button
                 type="button"
-                disabled={isGeneratingFrames}
+                disabled={
+                  isGeneratingFrames ||
+                  !liveCriticReport.passed ||
+                  imageProviderStatus.missingDeepInfraKey
+                }
                 onClick={handleRequestGenerateAllFrames}
-                className="inline-flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-semibold bg-blue-600 text-white hover:bg-blue-500 disabled:opacity-50 transition-colors whitespace-nowrap shrink-0"
+                title={
+                  imageProviderStatus.missingDeepInfraKey
+                    ? DEEPINFRA_MISSING_KEY_MESSAGE
+                    : !liveCriticReport.passed
+                    ? liveCriticReport.issues[0] || "Perbaiki masalah Kritikus terlebih dahulu"
+                    : undefined
+                }
+                className="inline-flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-semibold bg-blue-600 text-white hover:bg-blue-500 disabled:opacity-50 disabled:cursor-not-allowed transition-colors whitespace-nowrap shrink-0"
               >
                 {isGeneratingFrames ? (
                   <Loader2 className="w-4 h-4 animate-spin" />
@@ -1322,15 +2414,41 @@ Jika cerita tidak memiliki tokoh manusia/makhluk khusus (misalnya murni foto pro
               {allFramesHaveImages && (
                 <button
                   type="button"
-                  onClick={() => setState((p) => ({ ...p, step: 3 }))}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-sm font-semibold bg-emerald-600 text-white hover:bg-emerald-500 transition-colors whitespace-nowrap shrink-0"
+                  disabled={!AI_VIDEO_ENABLED}
+                  title={!AI_VIDEO_ENABLED ? AI_VIDEO_DISABLED_MESSAGE : undefined}
+                  onClick={() => {
+                    if (!AI_VIDEO_ENABLED) return;
+                    setState((p) => ({ ...p, step: 3 }));
+                  }}
+                  className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-sm font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                    !AI_VIDEO_ENABLED
+                      ? "bg-white/6 text-zinc-400 border border-white/10 opacity-65 cursor-not-allowed"
+                      : "bg-emerald-600 text-white hover:bg-emerald-500"
+                  }`}
                 >
-                  <Film className="w-4 h-4" />
-                  <span>Lanjut ke Video</span>
+                  {!AI_VIDEO_ENABLED ? (
+                    <Lock className="w-4 h-4" />
+                  ) : (
+                    <Film className="w-4 h-4" />
+                  )}
+                  <span>
+                    {!AI_VIDEO_ENABLED ? "Video (nonaktif)" : "Lanjut ke Video"}
+                  </span>
                 </button>
               )}
             </div>
           </div>
+
+          <DeepInfraMissingKeyNotice
+            missingKey={imageProviderStatus.missingDeepInfraKey}
+          />
+
+          {!liveCriticReport.passed && (
+            <div className="rounded-xl bg-rose-500/10 border border-rose-500/30 px-4 py-2.5 text-xs text-rose-200">
+              <strong className="text-rose-300">Ditahan Kritikus:</strong>{" "}
+              {liveCriticReport.issues[0]}
+            </div>
+          )}
 
           {fallbackModelNotice && (
             <div className="rounded-xl bg-amber-500/10 border border-amber-500/25 px-4 py-2.5 text-xs text-amber-200">
@@ -1357,19 +2475,120 @@ Jika cerita tidak memiliki tokoh manusia/makhluk khusus (misalnya murni foto pro
           )}
 
           {frameError && (
-            <div className="rounded-xl bg-rose-500/10 border border-rose-500/25 px-4 py-3 flex items-center justify-between gap-3">
+            <div className="rounded-xl bg-rose-500/10 border border-rose-500/25 px-4 py-3 flex flex-wrap items-center justify-between gap-3">
               <p className="text-sm text-rose-300">{frameError}</p>
-              {!isGeneratingFrames && (
-                <button
-                  type="button"
-                  onClick={handleRequestGenerateAllFrames}
-                  className="px-3 py-1 rounded-lg text-xs font-medium bg-rose-500/20 text-rose-200 hover:bg-rose-500/30 whitespace-nowrap shrink-0"
-                >
-                  Coba lagi
-                </button>
-              )}
+              <div className="flex items-center gap-2">
+                {!isGeneratingFrames && (
+                  <button
+                    type="button"
+                    onClick={handleRequestGenerateAllFrames}
+                    className="px-3 py-1.5 rounded-lg text-xs font-medium bg-rose-500/20 text-rose-200 hover:bg-rose-500/30 whitespace-nowrap shrink-0"
+                  >
+                    Coba lagi
+                  </button>
+                )}
+              </div>
             </div>
           )}
+
+          {(() => {
+            const bible = buildStoryBibleFromState();
+            void sharedBibleRev;
+            const sharedBible = loadSharedStoryBible();
+            const missingChars = state.characters.filter((c) => !c.sheetAssetId).length;
+            const missingFrames = state.frames.filter((f) => !f.imageAssetId).length;
+            const costImages =
+              missingChars + missingFrames > 0
+                ? missingChars + missingFrames
+                : state.characters.length + state.frames.length;
+            const baseCostSummary = CostGuardAgent.summarizePlanCost({
+              textCalls: state.lastPlanTextCalls ?? 1 + state.frames.length,
+              images: costImages,
+            });
+            const costSummary =
+              imageProviderStatus.isDeepInfra && costImages > 0
+                ? {
+                    ...baseCostSummary,
+                    label: `${baseCostSummary.label} ${imageProviderStatus.costSuffix(costImages)}`,
+                  }
+                : baseCostSummary;
+            return (
+              <AgentPlanSummaryCard
+                toolLabel="Storyboard"
+                promptEngineerIsAi={true}
+                bible={bible}
+                sharedBible={sharedBible}
+                projectLighting={state.lighting}
+                criticReport={liveCriticReport}
+                preGenCheck={{
+                  passed: liveCriticReport.passed,
+                  warnings: liveCriticReport.issues,
+                  checkedItems: state.frames.length,
+                }}
+                costSummary={costSummary}
+                sharedSyncedNotice={sharedSyncedNotice}
+                onSyncSharedBible={() => {
+                  saveSharedStoryBible(bible);
+                  setSharedBibleRev((r) => r + 1);
+                  setSharedSyncedNotice("Tersimpan ke Buku Bersama");
+                  setTimeout(() => setSharedSyncedNotice(""), 2500);
+                }}
+              />
+            );
+          })()}
+
+          {/* Target model video (format motion prompt saja, tersimpan per proyek) */}
+          <section
+            aria-label="Target model video"
+            className="rounded-xl bg-[#11141B] border border-white/8 p-4 space-y-2.5"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="space-y-0.5 min-w-[220px] flex-1">
+                <label
+                  htmlFor="sb-target-video-model-frames"
+                  className="block text-sm font-semibold text-zinc-50"
+                >
+                  Target model video
+                </label>
+                <p className="text-xs text-zinc-400">
+                  Hanya memformat ulang prompt gerak video di panel &ldquo;Lihat prompt&rdquo; dari data adegan yang sama — tidak merencanakan ulang dan tidak mengubah prompt gambar final.
+                </p>
+              </div>
+              <select
+                id="sb-target-video-model-frames"
+                aria-label="Target model video"
+                value={selectedVideoModelSpec.id}
+                onChange={(e) =>
+                  setState((p) => ({
+                    ...p,
+                    targetVideoModel: normalizeTargetVideoModel(e.target.value),
+                  }))
+                }
+                className="rounded-lg bg-[#090B0F] border border-white/15 px-3 py-2 text-xs font-medium text-zinc-100 focus:outline-none focus:border-blue-500 min-w-[220px]"
+              >
+                {TARGET_VIDEO_MODELS.map((m) => (
+                  <option key={m.id} value={m.id}>
+                    {m.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div className="rounded-lg bg-[#090B0F] border border-white/6 px-3 py-2 text-[11px] text-zinc-300 space-y-1">
+              <p>
+                <span className="font-semibold text-blue-300">
+                  Formula {selectedVideoModelSpec.label}:
+                </span>{" "}
+                {selectedVideoModelSpec.formulaLabel} — {selectedVideoModelSpec.formulaSummary}
+              </p>
+              <p className="text-zinc-400">
+                <span className="font-medium text-zinc-300">Batas durasi/rasio:</span>{" "}
+                {selectedVideoModelSpec.durationRatioNote}
+              </p>
+              <p className="text-amber-200/90">
+                <span className="font-medium">Penjaga Biaya:</span> {HONEST_VIDEO_COST_NOTE}
+              </p>
+            </div>
+          </section>
 
           {/* Buku Karakter & Lokasi */}
           <section className="rounded-xl bg-[#11141B] border border-white/8 p-5 space-y-4">
@@ -1436,7 +2655,7 @@ Jika cerita tidak memiliki tokoh manusia/makhluk khusus (misalnya murni foto pro
                         type="button"
                         disabled={regeneratingCharId === ch.id}
                         onClick={() => handleRegenerateChar(ch.id)}
-                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium bg-white/8 text-zinc-200 hover:bg-white/14 disabled:opacity-50 whitespace-nowrap shrink-0"
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium bg-white/8 text-zinc-200 hover:bg-white/14 disabled:opacity-50 disabled:cursor-not-allowed whitespace-nowrap shrink-0"
                       >
                         <RefreshCw
                           className={`w-3 h-3 ${
@@ -1559,11 +2778,45 @@ Jika cerita tidak memiliki tokoh manusia/makhluk khusus (misalnya murni foto pro
 
           {/* Daftar Frame */}
           <section className="space-y-3">
-            <h2 className="text-base font-semibold text-zinc-50">
-              Rangkaian Frame ({state.frames.length})
-            </h2>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 className="text-base font-semibold text-zinc-50">
+                Rangkaian Frame ({state.frames.length})
+              </h2>
+              {(() => {
+                const readySheets = state.characters.filter((c) => Boolean(c.sheetAssetId)).length;
+                const effectiveSheets = readySheets > 0 ? readySheets : state.characters.length;
+                const maxPrev = state.frames.length > 1 ? 1 : 0;
+                const maxTotalSent = Math.min(
+                  10,
+                  effectiveSheets + state.userReferences.length + maxPrev
+                );
+                return (
+                  <p className="text-[11px] text-zinc-400">
+                    Referensi tiap frame (urutan: 1. lembar karakter, 2. unggahan saya, 3. frame sebelumnya):{" "}
+                    <span className="font-mono text-zinc-200">
+                      lembar karakter {effectiveSheets} + unggahan saya {state.userReferences.length}/4 + frame sebelumnya 0–{maxPrev} — total dikirim maks. {maxTotalSent}/10
+                    </span>
+                  </p>
+                );
+              })()}
+            </div>
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              {state.frames.map((fr, idx) => (
+              {state.frames.map((fr, idx) => {
+                const bundle = buildFramePromptBundle(fr, idx);
+                const resolvedTempo = fr.tempo ?? "sedang";
+                const resolvedMotion = DirectorAgent.normalizeCameraMotion(
+                  fr.cameraMotion,
+                  resolvedTempo
+                );
+                const resolvedVoiceDir =
+                  fr.voiceDirection ??
+                  VoiceDirectorAgent.normalizeDirection(undefined, resolvedTempo, {
+                    sceneIndex: idx,
+                    text: fr.narration || fr.prompt,
+                  });
+                const isRenderingThisAudio = renderingAudioFrameId === fr.id;
+                const frameAudioErr = frameAudioErrors[fr.id];
+                return (
                 <div
                   key={fr.id}
                   className="rounded-xl bg-[#11141B] border border-white/8 p-4 space-y-3"
@@ -1608,7 +2861,7 @@ Jika cerita tidak memiliki tokoh manusia/makhluk khusus (misalnya murni foto pro
                         type="button"
                         disabled={regeneratingFrameId === fr.id}
                         onClick={() => handleRegenerateFrame(fr.id)}
-                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium bg-white/8 text-zinc-200 hover:bg-white/14 disabled:opacity-50 whitespace-nowrap shrink-0"
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium bg-white/8 text-zinc-200 hover:bg-white/14 disabled:opacity-50 disabled:cursor-not-allowed whitespace-nowrap shrink-0"
                       >
                         <RefreshCw
                           className={`w-3 h-3 ${
@@ -1642,7 +2895,7 @@ Jika cerita tidak memiliki tokoh manusia/makhluk khusus (misalnya murni foto pro
                   <div className="space-y-2">
                     <div>
                       <label className="block text-[11px] font-medium text-zinc-500 mb-1">
-                        Prompt frame (dapat diedit)
+                        Prompt adegan frame (dapat diedit)
                       </label>
                       <textarea
                         rows={3}
@@ -1657,11 +2910,19 @@ Jika cerita tidak memiliki tokoh manusia/makhluk khusus (misalnya murni foto pro
                             ),
                           }))
                         }
+                        placeholder="Isi deskripsi adegan frame..."
                         className="w-full rounded-lg bg-[#090B0F] border border-white/10 px-3 py-2 text-xs text-zinc-200 focus:outline-none focus:border-blue-500"
                       />
+                      {(!fr.prompt.trim() || !bundle.imagePrompt.trim()) && (
+                        <p className="mt-1 text-[11px] text-rose-300 bg-rose-500/10 border border-rose-500/25 rounded px-2 py-1">
+                          {!fr.prompt.trim()
+                            ? `Frame ${idx + 1}: Prompt adegan kosong — isi dulu sebelum generate.`
+                            : `Frame ${idx + 1}: Prompt gambar final kosong — isi dulu sebelum generate.`}
+                        </p>
+                      )}
                     </div>
 
-                    <div className="grid grid-cols-2 gap-2">
+                    <div className="grid grid-cols-3 gap-2">
                       <div>
                         <label className="block text-[11px] font-medium text-zinc-500 mb-1">
                           Sudut kamera
@@ -1684,37 +2945,267 @@ Jika cerita tidak memiliki tokoh manusia/makhluk khusus (misalnya murni foto pro
                       </div>
                       <div>
                         <label className="block text-[11px] font-medium text-zinc-500 mb-1">
-                          Durasi tampil (detik)
+                          Tempo
+                        </label>
+                        <select
+                          value={resolvedTempo}
+                          onChange={(e) =>
+                            setState((p) => ({
+                              ...p,
+                              frames: p.frames.map((item) =>
+                                item.id === fr.id
+                                  ? { ...item, tempo: e.target.value as AgentTempo }
+                                  : item
+                              ),
+                            }))
+                          }
+                          className="w-full rounded-lg bg-[#090B0F] border border-white/10 px-2.5 py-1.5 text-xs text-zinc-200 focus:outline-none focus:border-blue-500"
+                        >
+                          <option value="lambat">Lambat</option>
+                          <option value="sedang">Sedang</option>
+                          <option value="cepat">Cepat</option>
+                        </select>
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-medium text-zinc-500 mb-1">
+                          Durasi (maks 8 dtk)
                         </label>
                         <input
                           type="number"
-                          min={2}
-                          max={10}
+                          min={1}
+                          max={8}
                           step={0.5}
                           value={fr.durationSec}
-                          onChange={(e) =>
+                          onChange={(e) => {
+                            const raw = e.target.value;
+                            const parsed = raw === "" ? 0 : Number(raw);
                             setState((p) => ({
                               ...p,
                               frames: p.frames.map((item) =>
                                 item.id === fr.id
                                   ? {
                                       ...item,
-                                      durationSec: Math.max(
-                                        2,
-                                        Number(e.target.value) || 4
-                                      ),
+                                      durationSec: Number.isFinite(parsed) ? parsed : 0,
                                     }
                                   : item
                               ),
-                            }))
-                          }
+                            }));
+                          }}
                           className="w-full rounded-lg bg-[#090B0F] border border-white/10 px-2.5 py-1.5 text-xs font-mono text-zinc-200 focus:outline-none focus:border-blue-500"
                         />
                       </div>
                     </div>
+
+                    {(fr.durationSec > 8 || fr.durationSec < 2 || !Number.isFinite(fr.durationSec)) && (
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-rose-300 bg-rose-500/10 border border-rose-500/25 rounded px-2.5 py-1.5">
+                        <span>
+                          {fr.durationSec > 8
+                            ? `Frame ${idx + 1}: Durasi ${fr.durationSec} detik melebihi 8 detik — ubah ke ≤ 8 detik atau jepit ke 8 detik.`
+                            : `Frame ${idx + 1}: Durasi harus antara 2–8 detik.`}
+                        </span>
+                        {fr.durationSec > 8 && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const note = `Frame ${idx + 1}: Durasi melebihi 8 detik — dijepit ke 8 detik.`;
+                              setState((p) => {
+                                const prevReasons = p.criticReport?.repairReasons ?? [];
+                                const nextReasons = prevReasons.includes(note)
+                                  ? prevReasons
+                                  : [...prevReasons, note];
+                                return {
+                                  ...p,
+                                  frames: p.frames.map((item) =>
+                                    item.id === fr.id ? { ...item, durationSec: 8 } : item
+                                  ),
+                                  criticReport: {
+                                    checkedAt: Date.now(),
+                                    passed: true,
+                                    repairedOnce: true,
+                                    issues: [],
+                                    repairReasons: nextReasons,
+                                    summary: `Kritikus menjepit durasi Frame ${idx + 1} ke 8 detik.`,
+                                  },
+                                };
+                              });
+                            }}
+                            className="px-2 py-0.5 rounded bg-amber-500/20 text-amber-200 hover:bg-amber-500/30 font-medium whitespace-nowrap shrink-0"
+                          >
+                            Jepit ke 8 dtk
+                          </button>
+                        )}
+                      </div>
+                    )}
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      <div>
+                        <label className="block text-[11px] font-medium text-zinc-500 mb-1">
+                          Lokasi adegan (Setting frame ini)
+                        </label>
+                        <input
+                          type="text"
+                          value={fr.location ?? ""}
+                          placeholder={bundle.resolvedLocation || state.location || "Lokasi adegan"}
+                          onChange={(e) =>
+                            setState((p) => ({
+                              ...p,
+                              frames: p.frames.map((item) =>
+                                item.id === fr.id
+                                  ? { ...item, location: e.target.value }
+                                  : item
+                              ),
+                            }))
+                          }
+                          className="w-full rounded-lg bg-[#090B0F] border border-white/10 px-2.5 py-1.5 text-xs text-zinc-200 focus:outline-none focus:border-blue-500"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-medium text-zinc-500 mb-1">
+                          Catatan sambungan adegan (Sutradara)
+                        </label>
+                        <input
+                          type="text"
+                          value={fr.continuityNote}
+                          onChange={(e) =>
+                            setState((p) => ({
+                              ...p,
+                              frames: p.frames.map((item) =>
+                                item.id === fr.id
+                                  ? { ...item, continuityNote: e.target.value }
+                                  : item
+                              ),
+                            }))
+                          }
+                          className="w-full rounded-lg bg-[#090B0F] border border-white/10 px-2.5 py-1.5 text-xs text-zinc-200 focus:outline-none focus:border-blue-500"
+                        />
+                      </div>
+                    </div>
+
+                    <div>
+                      <label className="block text-[11px] font-medium text-zinc-500 mb-1">
+                        Narasi frame (untuk suara TTS)
+                      </label>
+                      <textarea
+                        rows={2}
+                        value={fr.narration ?? ""}
+                        placeholder="Isi narasi singkat yang akan dibacakan untuk frame ini..."
+                        onChange={(e) =>
+                          setState((p) => ({
+                            ...p,
+                            frames: p.frames.map((item) =>
+                              item.id === fr.id
+                                ? { ...item, narration: e.target.value }
+                                : item
+                            ),
+                          }))
+                        }
+                        className="w-full rounded-lg bg-[#090B0F] border border-white/10 px-2.5 py-1.5 text-xs text-zinc-200 placeholder:text-zinc-500 focus:outline-none focus:border-blue-500 resize-none"
+                      />
+                    </div>
+
+                    <div className="rounded-lg bg-[#090B0F] border border-white/8 p-2.5 space-y-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <button
+                          type="button"
+                          onClick={() => handleRenderFrameAudioOnly(fr.id)}
+                          disabled={isRenderingThisAudio}
+                          className="inline-flex items-center gap-1.5 rounded-lg bg-white/8 hover:bg-white/12 disabled:opacity-50 px-2.5 py-1.5 text-[11px] font-medium text-zinc-100 transition-colors"
+                        >
+                          {isRenderingThisAudio ? (
+                            <>
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                              Merender suara...
+                            </>
+                          ) : (
+                            <>
+                              <Volume2 className="w-3.5 h-3.5" />
+                              Render suara frame ini saja
+                            </>
+                          )}
+                        </button>
+                        {typeof fr.actualAudioSec === "number" && fr.actualAudioSec > 0 && (
+                          <span className="text-[11px] font-mono tabular-nums text-zinc-400">
+                            {fr.actualAudioSec.toFixed(1)} dtk
+                          </span>
+                        )}
+                      </div>
+                      {frameAudioErr && (
+                        <p className="text-[11px] text-rose-300">{frameAudioErr}</p>
+                      )}
+                      {fr.audioAssetId && (
+                        <div className="pt-0.5 space-y-1.5">
+                          <BlobAudio assetId={fr.audioAssetId} />
+                          <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                            {fr.stylePromptApplied === true ? (
+                              <span className="px-2 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/30 text-emerald-300">
+                                Arahan suara dipakai
+                                {fr.voiceApplied === true
+                                  ? ` · voice_id dipakai (${fr.renderedVoiceName || "preset"})`
+                                  : fr.voiceApplied === false
+                                  ? " · voice bawaan model (voice_id ditolak)"
+                                  : ""}
+                              </span>
+                            ) : fr.stylePromptApplied === false ? (
+                              <span className="px-2 py-0.5 rounded bg-amber-500/15 border border-amber-500/30 text-amber-200">
+                                Arahan suara tidak didukung model, dirender tanpa arahan
+                              </span>
+                            ) : (
+                              <span className="px-2 py-0.5 rounded bg-white/5 border border-white/10 text-zinc-400">
+                                Dirender sebelum pelacakan arahan — render ulang untuk bukti status
+                              </span>
+                            )}
+                          </div>
+                          {fr.renderedNarration && (
+                            <p className="text-[11px] text-zinc-400 break-words">
+                              Teks dikirim ke TTS:{" "}
+                              <span className="font-mono text-zinc-200">
+                                &ldquo;{fr.renderedNarration}&rdquo;
+                              </span>
+                            </p>
+                          )}
+                        </div>
+                      )}
+                    </div>
+
+                    {framePromptErrors[fr.id] && (
+                      <p className="text-[11px] text-rose-300 bg-rose-500/10 border border-rose-500/25 rounded px-2.5 py-1.5">
+                        {framePromptErrors[fr.id]}
+                      </p>
+                    )}
+
+                    <PromptPreviewPanel
+                      assembledImagePrompt={bundle.imagePrompt}
+                      customImagePrompt={fr.customImagePrompt}
+                      onChangeCustomPrompt={(val) =>
+                        setState((p) => ({
+                          ...p,
+                          frames: p.frames.map((item) =>
+                            item.id === fr.id
+                              ? { ...item, customImagePrompt: val }
+                              : item
+                          ),
+                        }))
+                      }
+                      videoPrompt={bundle.videoPrompt}
+                      consistencyInjected={bundle.consistencyInjected}
+                      cameraAngle={fr.cameraAngle}
+                      cameraMotion={resolvedMotion}
+                      tempo={resolvedTempo}
+                      transitionNote={fr.continuityNote}
+                      voiceDirection={resolvedVoiceDir}
+                      ttsStylePrompt={bundle.ttsStylePrompt}
+                      targetVideoModel={selectedVideoModelSpec.label}
+                      modelFormulaLabel={selectedVideoModelSpec.formulaLabel}
+                      negativePrompt={bundle.negativePrompt}
+                      supportsNegativePrompt={selectedVideoModelSpec.supportsNegativePrompt}
+                      negativePromptNote={selectedVideoModelSpec.negativePromptNote}
+                      onRewritePromptWithAi={() => handleRewriteFramePromptWithAi(fr.id)}
+                      rewritingPrompt={rewritingFrameId === fr.id}
+                    />
                   </div>
                 </div>
-              ))}
+                );
+              })}
             </div>
           </section>
         </div>
@@ -1766,25 +3257,76 @@ Jika cerita tidak memiliki tokoh manusia/makhluk khusus (misalnya murni foto pro
 
               <button
                 type="button"
-                onClick={() => setState((p) => ({ ...p, videoMode: "ai" }))}
+                disabled={!AI_VIDEO_ENABLED}
+                title={!AI_VIDEO_ENABLED ? AI_VIDEO_DISABLED_MESSAGE : undefined}
+                onClick={() => {
+                  if (!AI_VIDEO_ENABLED) return;
+                  setState((p) => ({ ...p, videoMode: "ai" }));
+                }}
                 className={`text-left p-4 rounded-xl border transition-colors ${
-                  state.videoMode === "ai"
+                  !AI_VIDEO_ENABLED
+                    ? "bg-[#090B0F] border-white/8 opacity-60 cursor-not-allowed"
+                    : state.videoMode === "ai"
                     ? "bg-blue-600/15 border-blue-500/60"
                     : "bg-[#090B0F] border-white/8 hover:border-white/18"
                 }`}
               >
                 <div className="flex items-center justify-between gap-2">
-                  <span className="text-sm font-semibold text-zinc-50">
-                    Video AI
+                  <span className="inline-flex items-center gap-1.5 text-sm font-semibold text-zinc-50">
+                    {!AI_VIDEO_ENABLED && <Lock className="w-3.5 h-3.5 text-amber-400" />}
+                    <span>Video AI</span>
                   </span>
                   <span className="text-xs font-mono text-amber-400">
-                    Berbiaya tinggi
+                    {!AI_VIDEO_ENABLED ? "Nonaktif sementara" : "Berbiaya tinggi"}
                   </span>
                 </div>
                 <p className="mt-1.5 text-xs text-zinc-400 leading-relaxed">
-                  Menghidupkan tiap frame menjadi klip video AI berdurasi 4–8 detik lalu menggabungkannya.
+                  {!AI_VIDEO_ENABLED
+                    ? AI_VIDEO_DISABLED_MESSAGE
+                    : "Menghidupkan tiap frame menjadi klip video AI berdurasi 4–8 detik lalu menggabungkannya."}
                 </p>
               </button>
+            </div>
+
+            <div className="rounded-xl bg-[#090B0F] border border-white/8 p-4 space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <label
+                    htmlFor="sb-target-video-model-video"
+                    className="block text-xs font-semibold text-zinc-100"
+                  >
+                    Target model video (format prompt)
+                  </label>
+                  <p className="text-[11px] text-zinc-400">
+                    Tersimpan per proyek dan dipakai untuk memformat prompt gerak video di tab Frames. Tidak memanggil layanan luar.
+                  </p>
+                </div>
+                <select
+                  id="sb-target-video-model-video"
+                  aria-label="Target model video"
+                  value={selectedVideoModelSpec.id}
+                  onChange={(e) =>
+                    setState((p) => ({
+                      ...p,
+                      targetVideoModel: normalizeTargetVideoModel(e.target.value),
+                    }))
+                  }
+                  className="rounded-lg bg-[#11141B] border border-white/15 px-3 py-1.5 text-xs font-medium text-zinc-100 focus:outline-none focus:border-blue-500 min-w-[220px]"
+                >
+                  {TARGET_VIDEO_MODELS.map((m) => (
+                    <option key={m.id} value={m.id}>
+                      {m.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <p className="text-[11px] text-zinc-400">
+                <span className="font-medium text-zinc-300">Batas durasi/rasio:</span>{" "}
+                {selectedVideoModelSpec.durationRatioNote}
+              </p>
+              <p className="text-[11px] text-amber-200/90">
+                <span className="font-medium">Penjaga Biaya:</span> {HONEST_VIDEO_COST_NOTE}
+              </p>
             </div>
 
             {state.videoMode === "ai" && (
@@ -1984,6 +3526,9 @@ Jika cerita tidak memiliki tokoh manusia/makhluk khusus (misalnya murni foto pro
               durationSec={state.finalVideoDurationSec ?? 0}
               aspectRatio={state.format}
               tabInterrupted={tabInterrupted}
+              alreadySaved={Boolean(
+                state.finalVideoAssetId && state.savedVideoAssetId === state.finalVideoAssetId
+              )}
               onSaveToLibrary={handleSaveToLibrary}
               onConvertedMp4={async (mp4Blob) => {
                 const assetId = await saveAssetBlob(mp4Blob, "video");
@@ -2017,7 +3562,7 @@ Jika cerita tidak memiliki tokoh manusia/makhluk khusus (misalnya murni foto pro
                             bridgeClips.push({
                               kind: "image",
                               blob: imgAsset.blob,
-                              durationSec: fr.durationSec || 4,
+                              durationSec: fr.durationSec || DEFAULT_FRAME_DURATION,
                               name: `Frame-${i + 1}.png`,
                               track: "VID",
                             });
@@ -2048,6 +3593,7 @@ Jika cerita tidak memiliki tokoh manusia/makhluk khusus (misalnya murni foto pro
                       await onSendToMediaStudio({
                         title: state.title || "Storyboard",
                         aspectRatio: state.format,
+                        transcriptionLanguage: normalizeLanguageOption(state.language),
                         clips: bridgeClips,
                       });
                     }
@@ -2103,7 +3649,7 @@ Jika cerita tidak memiliki tokoh manusia/makhluk khusus (misalnya murni foto pro
         onCancel={() => setConfirmOpen(false)}
         onConfirm={() => {
           if (pendingAction === "frames") {
-            executeGenerateCharactersAndFrames(true);
+            executeGenerateCharactersAndFrames(pendingFramesOnlyMissing);
           } else if (pendingAction === "video") {
             executeBuildVideo();
           }

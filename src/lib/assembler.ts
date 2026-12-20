@@ -66,6 +66,7 @@ export interface VideoTimeline {
   crossfadeSec?: number;
   defaultTransition?: TransitionType;
   captionsEnabled?: boolean;
+  captionWordByWord?: boolean;
   captionBlocks?: CaptionBlock[];
   captionStyle?: CaptionStyleId;
   audioTracks?: AudioTrackClip[];
@@ -143,9 +144,31 @@ interface CaptionSegment {
   endSec: number;
 }
 
-function buildCaptionSegments(captionText: string, durationSec: number): CaptionSegment[] {
+function buildCaptionSegments(
+  captionText: string,
+  durationSec: number,
+  wordByWord = false
+): CaptionSegment[] {
   const words = captionText.trim().split(/\s+/).filter(Boolean);
   if (!words.length || durationSec <= 0) return [];
+
+  if (wordByWord) {
+    // Distribute duration across words proportionally by character weight (+2 base per word)
+    const weights = words.map((w) => Math.max(2, w.replace(/[^\p{L}\p{N}]/gu, "").length) + 2);
+    const totalWeight = weights.reduce((acc, v) => acc + v, 0) || words.length;
+    const segments: CaptionSegment[] = [];
+    let t = 0;
+    for (let i = 0; i < words.length; i++) {
+      const wordDur = (weights[i] / totalWeight) * durationSec;
+      segments.push({
+        text: words[i],
+        startSec: t,
+        endSec: t + wordDur,
+      });
+      t += wordDur;
+    }
+    return segments;
+  }
 
   const chunks: string[][] = [];
   let cursor = 0;
@@ -549,7 +572,7 @@ export async function renderVideo(
       const captionDuration = clip.audioDurationSec ?? Math.max(0.5, dur - 0.3);
       const captions =
         timeline.captionsEnabled && clip.captionText && !timeline.captionBlocks?.length
-          ? buildCaptionSegments(clip.captionText, captionDuration)
+          ? buildCaptionSegments(clip.captionText, captionDuration, Boolean(timeline.captionWordByWord))
           : [];
 
       if (clip.kind === "video") {

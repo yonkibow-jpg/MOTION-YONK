@@ -1,8 +1,11 @@
 export type QueueItemStatus = "waiting" | "running" | "done" | "error" | "cancelled";
 
+export type QueueTaskKind = "image" | "video" | "tts" | "other";
+
 export interface QueueTask<T> {
   id: string;
   label: string;
+  taskKind?: QueueTaskKind;
   maxRetries?: number;
   noRetryOn429?: boolean;
   retryDelayMs?: number;
@@ -21,6 +24,9 @@ export interface QueueRunResult<T> {
   results: Map<string, T>;
   errors: Map<string, string>;
   cancelled: boolean;
+  quotaStopped: boolean;
+  quotaStoppedKinds: QueueTaskKind[];
+  quotaMessage?: string;
 }
 
 function getStructuredStatus(err: unknown): number | null {
@@ -34,13 +40,20 @@ function getStructuredStatus(err: unknown): number | null {
   return null;
 }
 
-function isRetryableForTask(err: unknown, task: QueueTask<unknown>): boolean {
+export function isQueueQuotaError(err: unknown): boolean {
   const status = getStructuredStatus(err);
-  if (task.noRetryOn429) {
-    // Video AI: never retry 429 (quota exhausted), retry only 503
-    return status === 503;
-  }
-  return status === 429 || status === 503;
+  if (status === 429) return true;
+  if (!err || typeof err !== "object") return false;
+  const anyErr = err as { code?: unknown; message?: unknown; detail?: unknown };
+  const haystack = `${String(anyErr.code ?? "")} ${String(anyErr.message ?? "")} ${String(anyErr.detail ?? "")}`;
+  return /RESOURCE_EXHAUSTED|quota|kuota|rate\s*limit|too\s*many\s*requests/i.test(haystack);
+}
+
+function isRetryableForTask(err: unknown, _task: QueueTask<unknown>): boolean {
+  // Penjaga Biaya: never retry 429 / quota exhausted for ANY modality (image, video, tts, other)
+  if (isQueueQuotaError(err)) return false;
+  const status = getStructuredStatus(err);
+  return status === 503;
 }
 
 function sleepWithAbort(ms: number, signal: AbortSignal): Promise<void> {
@@ -66,12 +79,14 @@ export async function runQueue<T>(
   options: {
     concurrency?: number;
     maxRetries?: number;
+    stopOnQuota?: boolean;
     signal?: AbortSignal;
     onStateChange?: (states: QueueItemState[]) => void;
   } = {}
 ): Promise<QueueRunResult<T>> {
   const concurrency = Math.min(2, Math.max(1, options.concurrency ?? 2));
   const defaultMaxRetries = options.maxRetries ?? 3;
+  const stopOnQuota = options.stopOnQuota ?? true;
   const externalSignal = options.signal;
 
   const states: QueueItemState[] = tasks.map((t) => ({
@@ -88,6 +103,8 @@ export async function runQueue<T>(
 
   const results = new Map<string, T>();
   const errors = new Map<string, string>();
+  const quotaStoppedKinds = new Set<QueueTaskKind>();
+  let quotaMessage: string | undefined;
   let nextIndex = 0;
 
   async function worker() {
@@ -98,6 +115,22 @@ export async function runQueue<T>(
 
       const task = tasks[idx];
       const state = states[idx];
+      const kind: QueueTaskKind = task.taskKind ?? "other";
+
+      if (stopOnQuota && quotaStoppedKinds.has(kind)) {
+        state.status = "cancelled";
+        state.error =
+          kind === "image"
+            ? "Dihentikan otomatis: kuota gambar habis."
+            : kind === "video"
+            ? "Dihentikan otomatis: kuota video habis."
+            : kind === "tts"
+            ? "Dihentikan otomatis: kuota suara habis."
+            : "Dihentikan otomatis: kuota layanan habis.";
+        emit();
+        continue;
+      }
+
       const taskMaxRetries =
         typeof task.maxRetries === "number" ? Math.max(0, task.maxRetries) : defaultMaxRetries;
 
@@ -107,6 +140,20 @@ export async function runQueue<T>(
           state.status = "cancelled";
           emit();
           return;
+        }
+        if (stopOnQuota && quotaStoppedKinds.has(kind)) {
+          state.status = "cancelled";
+          state.error =
+            kind === "image"
+              ? "Dihentikan otomatis: kuota gambar habis."
+              : kind === "video"
+              ? "Dihentikan otomatis: kuota video habis."
+              : kind === "tts"
+              ? "Dihentikan otomatis: kuota suara habis."
+              : "Dihentikan otomatis: kuota layanan habis.";
+          emit();
+          completed = true;
+          break;
         }
 
         state.status = "running";
@@ -134,6 +181,40 @@ export async function runQueue<T>(
             state.status = "cancelled";
             emit();
             return;
+          }
+
+          if (stopOnQuota && isQueueQuotaError(err)) {
+            quotaStoppedKinds.add(kind);
+            const rawMsg = err instanceof Error ? err.message : "Kuota AI habis.";
+            quotaMessage =
+              kind === "image"
+                ? "Kuota pembuatan gambar habis atau mencapai batas. Proses gambar dihentikan otomatis tanpa mengulang panggilan gagal; hasil media lain yang berhasil tetap tersimpan."
+                : kind === "video"
+                ? "Kuota pembuatan video AI habis atau mencapai batas. Proses video dihentikan otomatis tanpa mengulang panggilan gagal."
+                : kind === "tts"
+                ? "Kuota suara AI habis atau mencapai batas. Proses suara dihentikan otomatis tanpa mengulang panggilan gagal."
+                : `Kuota layanan habis: ${rawMsg}`;
+            state.status = "error";
+            state.error = quotaMessage;
+            errors.set(task.id, quotaMessage);
+            // Cancel remaining waiting tasks of the same exhausted modality immediately
+            for (let j = 0; j < tasks.length; j++) {
+              const otherKind: QueueTaskKind = tasks[j].taskKind ?? "other";
+              if (otherKind === kind && states[j].status === "waiting") {
+                states[j].status = "cancelled";
+                states[j].error =
+                  kind === "image"
+                    ? "Dihentikan otomatis: kuota gambar habis."
+                    : kind === "video"
+                    ? "Dihentikan otomatis: kuota video habis."
+                    : kind === "tts"
+                    ? "Dihentikan otomatis: kuota suara habis."
+                    : "Dihentikan otomatis: kuota habis.";
+              }
+            }
+            emit();
+            completed = true;
+            break;
           }
 
           if (attempt <= taskMaxRetries && isRetryableForTask(err, task)) {
@@ -186,5 +267,8 @@ export async function runQueue<T>(
     results,
     errors,
     cancelled: Boolean(externalSignal?.aborted),
+    quotaStopped: quotaStoppedKinds.size > 0,
+    quotaStoppedKinds: Array.from(quotaStoppedKinds),
+    quotaMessage,
   };
 }
