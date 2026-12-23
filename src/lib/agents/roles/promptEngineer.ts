@@ -40,7 +40,12 @@ import {
   stripPhotorealisticTerms,
   stripRedundantStyleBoilerplateFromSubject,
 } from "../visual";
-import { characterMatchesText, isTraitAlreadyCovered } from "../shared";
+import {
+  characterMatchesText,
+  findCharacterFirstMatchIndex,
+  isExpressionOnlyFaceTrait,
+  isTraitAlreadyCovered,
+} from "../shared";
 import { ConsistencyGuardAgent } from "./consistencyGuard";
 import { DirectorAgent } from "./director";
 import { VoiceDirectorAgent } from "./voiceDirector";
@@ -875,16 +880,28 @@ const ALL_TRACKED_ACTION_VERBS = new Set<string>(
   ])
 );
 
-export function extractPrimarySceneAction(scenePrompt: string): PrimarySceneAction | null {
-  const clean = scenePrompt.trim();
-  if (!clean) return null;
+function stripActionPlaceholder(text: string): string {
+  return cleanPunctuationSpacing(text.replace(/\bmelakukan\s+aksi\s+utama\s+adegan\s*/gi, " "));
+}
 
+function splitRelativeYangClauses(text: string): { outside: string; inside: string } {
+  const insideParts: string[] = [];
+  const outside = text.replace(/\byang\b[^,.;!?–—]*/gi, (m) => {
+    insideParts.push(m);
+    return " ";
+  });
+  return { outside, inside: insideParts.join(" ") };
+}
+
+function findActionMatches(
+  text: string
+): Array<{ entry: ActionCatalogEntry; pos: number; matchedWord: string }> {
   const matches: Array<{ entry: ActionCatalogEntry; pos: number; matchedWord: string }> = [];
   for (const entry of ACTION_CATALOG) {
     let bestPos = Number.POSITIVE_INFINITY;
     let bestWord = entry.canonical;
     for (const re of entry.triggers) {
-      const m = clean.match(re);
+      const m = text.match(re);
       if (m && typeof m.index === "number" && m.index < bestPos) {
         bestPos = m.index;
         bestWord = m[0].toLowerCase();
@@ -894,6 +911,32 @@ export function extractPrimarySceneAction(scenePrompt: string): PrimarySceneActi
       matches.push({ entry, pos: bestPos, matchedWord: bestWord });
     }
   }
+  return matches;
+}
+
+function expandActionFamily(word: string): string[] {
+  const lower = word.toLowerCase();
+  const out = new Set<string>([lower]);
+  for (const entry of ACTION_CATALOG) {
+    if (
+      entry.canonical === lower ||
+      entry.acceptedForms.some((f) => f.toLowerCase() === lower) ||
+      entry.triggers.some((re) => re.test(lower))
+    ) {
+      out.add(entry.canonical);
+      for (const f of entry.acceptedForms) out.add(f.toLowerCase());
+    }
+  }
+  return Array.from(out);
+}
+
+export function extractPrimarySceneAction(scenePrompt: string): PrimarySceneAction | null {
+  const clean = scenePrompt.trim();
+  if (!clean) return null;
+
+  const { outside, inside } = splitRelativeYangClauses(clean);
+  const outsideMatches = findActionMatches(outside);
+  const matches = outsideMatches.length > 0 ? outsideMatches : findActionMatches(clean);
 
   if (matches.length === 0) return null;
 
@@ -902,7 +945,8 @@ export function extractPrimarySceneAction(scenePrompt: string): PrimarySceneActi
     return a.pos - b.pos;
   });
 
-  const winner = matches[0].entry;
+  const winnerMatch = matches[0];
+  const winner = winnerMatch.entry;
   const lowerScene = clean.toLowerCase();
   // Saat adegan adalah "bangun tidur ... menguap" (atau "bangun ... menguap"), jangan larang kata "tidur"
   // bila berasal dari frasa idiomatik "bangun tidur", tetapi tetap larang aksi berpindah/duduk/menatap.
@@ -910,14 +954,64 @@ export function extractPrimarySceneAction(scenePrompt: string): PrimarySceneActi
     (winner.canonical === "menguap" || winner.canonical === "bangun") &&
     /\bbangun\b/i.test(lowerScene);
 
+  // Never forbid verbs that the scene text itself attributes to another subject
+  // (e.g., verbs inside a "yang ..." relative clause or a separate subordinate clause with its own subject).
+  const allowedByOtherSubject = new Set<string>();
+  const clauses = clean
+    .split(/\s*(?:\byang\b|\bsementara\b|\bsedangkan\b|\bketika\b|\bsaat\b|[,;–—])\s*/i)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const winnerWordRe = new RegExp(`\\b${escapeRegExp(winnerMatch.matchedWord)}\\b`, "i");
+  const winnerClauseIdx = clauses.findIndex((c) => winnerWordRe.test(c));
+  const winnerClauseTokens =
+    winnerClauseIdx >= 0
+      ? new Set(
+          clauses[winnerClauseIdx]
+            .toLowerCase()
+            .replace(/[^a-z0-9\u00c0-\u024f\s]/g, " ")
+            .split(/\s+/)
+            .filter((t) => t.length >= 3)
+        )
+      : new Set<string>();
+
+  for (const conflictWord of winner.conflictingActions) {
+    const conflictRe = new RegExp(`\\b${escapeRegExp(conflictWord)}\\b`, "i");
+    if (inside && conflictRe.test(inside)) {
+      for (const fam of expandActionFamily(conflictWord)) allowedByOtherSubject.add(fam);
+      continue;
+    }
+    if (conflictRe.test(clean) && clauses.length > 1) {
+      const otherClauseIdx = clauses.findIndex(
+        (c, idx) => idx !== winnerClauseIdx && conflictRe.test(c)
+      );
+      if (otherClauseIdx >= 0) {
+        const beforeVerb = clauses[otherClauseIdx].split(conflictRe)[0] || "";
+        const subjectTokens = beforeVerb
+          .toLowerCase()
+          .replace(/[^a-z0-9\u00c0-\u024f\s]/g, " ")
+          .split(/\s+/)
+          .filter((t) => t.length >= 3);
+        const hasDifferentSubject = subjectTokens.some((t) => !winnerClauseTokens.has(t));
+        if (hasDifferentSubject) {
+          for (const fam of expandActionFamily(conflictWord)) allowedByOtherSubject.add(fam);
+        }
+      }
+    }
+  }
+
+  const filteredConflicts = winner.conflictingActions.filter((w) => {
+    const lw = w.toLowerCase();
+    if (hasBangunMenguap && (lw === "tidur" || lw === "tertidur")) return false;
+    if (allowedByOtherSubject.has(lw)) return false;
+    return true;
+  });
+
   return {
     canonical: winner.canonical,
     acceptedForms: winner.acceptedForms,
     isDynamicMotion: winner.isDynamicMotion,
     dynamicPoseGuidance: winner.dynamicPoseGuidance,
-    conflictingActions: hasBangunMenguap
-      ? winner.conflictingActions.filter((w) => w !== "tidur" && w !== "tertidur")
-      : winner.conflictingActions,
+    conflictingActions: filteredConflicts,
     conflictingPhrases: winner.conflictingPhrases,
     backgroundObjectRule: winner.backgroundObjectRule,
     priority: winner.priority,
@@ -1252,21 +1346,43 @@ export const PromptEngineerAgent = {
         ? [params.bible.characters[0]]
         : [];
 
+    const safePermanentFace = (faceVal: string): string => {
+      const cleaned = cleanPunctuationSpacing(faceVal).replace(/[.]+$/, "").trim();
+      if (!cleaned || isExpressionOnlyFaceTrait(cleaned)) return "";
+      return cleaned
+        .split(/\s*[,;]\s*/)
+        .map((p) => p.trim())
+        .filter((p) => p && !isExpressionOnlyFaceTrait(p))
+        .join(", ");
+    };
+
     const charLines = charsForPrompt.length
       ? charsForPrompt
           .map(
             (c) =>
-              `- Nama: ${c.name} | Warna ciri khas (WAJIB PERSIS): ${c.signatureColors || "-"} | Usia: ${c.age || "-"} | Wajah: ${c.face || "-"} | Rambut/Bulu: ${c.hair || "-"} | Pakaian: ${c.outfit || "-"}`
+              `- Nama: ${c.name} | Warna ciri khas (WAJIB PERSIS): ${c.signatureColors || "-"} | Usia: ${c.age || "-"} | Wajah: ${safePermanentFace(c.face || "") || "-"} | Rambut/Bulu: ${c.hair || "-"} | Pakaian: ${c.outfit || "-"}`
           )
           .join("\n")
       : "- Tidak ada karakter khusus; fokus pada subjek & objek adegan.";
 
     const cleanSceneQuote = params.scenePrompt.trim();
+    const cleanSceneLower = cleanSceneQuote.toLowerCase();
     const primaryAction = extractPrimarySceneAction(cleanSceneQuote);
-    const subjectLeadName = charsForPrompt[0]?.name?.trim() || "Subjek utama";
-    const actionOpenerExample = primaryAction
-      ? `${subjectLeadName} ${primaryAction.canonical}`
-      : `${subjectLeadName} melakukan aksi utama adegan`;
+    const orderedLeadChars = charsForPrompt
+      .map((c, idx) => ({
+        char: c,
+        idx,
+        pos: findCharacterFirstMatchIndex(c, cleanSceneLower),
+      }))
+      .sort((a, b) => {
+        if (a.pos !== b.pos) return a.pos - b.pos;
+        return a.idx - b.idx;
+      });
+    const subjectLeadName = orderedLeadChars[0]?.char.name?.trim() || "Subjek utama";
+    const actionOpenerExample = primaryAction ? `${subjectLeadName} ${primaryAction.canonical}` : "";
+    const openerInstruction = actionOpenerExample
+      ? `contoh persis pembuka: "${actionOpenerExample} ..."`
+      : `langsung tulis "${subjectLeadName}" diikuti langsung kata kerja aksi nyata dari adegan "${cleanSceneQuote}" (JANGAN pakai frasa placeholder apa pun)`;
     const forbiddenConflictPreview = primaryAction
       ? primaryAction.conflictingActions.slice(0, 12).join(", ")
       : "";
@@ -1281,12 +1397,12 @@ export const PromptEngineerAgent = {
 
     const singleMomentActionRules = primaryAction
       ? `ATURAN SATU MOMEN, SATU AKSI (WAJIB KERAS — JANGAN DILANGGAR):
-- KATA KERJA AKSI UTAMA WAJIB DI PALING DEPAN: Kata pertama–kedua prompt HARUS langsung menyebut karakter/subjek diikuti kata kerja aksi utama adegan (contoh persis pembuka: "${actionOpenerExample} ..."). DILARANG keras membuka prompt dengan label "Frame ${params.frameIndex + 1}:", deskripsi lokasi terlebih dahulu ("${params.location}.", "Di ${params.location}..."), atau jenis shot kamera terlebih dahulu ("${params.cameraAngle}...", "Medium shot...", "Close-up...").
+- KATA KERJA AKSI UTAMA WAJIB DI PALING DEPAN: Kata pertama–kedua prompt HARUS langsung menyebut karakter/subjek diikuti kata kerja aksi utama adegan (${openerInstruction}). DILARANG keras membuka prompt dengan label "Frame ${params.frameIndex + 1}:", deskripsi lokasi terlebih dahulu ("${params.location}.", "Di ${params.location}..."), atau jenis shot kamera terlebih dahulu ("${params.cameraAngle}...", "Medium shot...", "Close-up...").
 - SATU MOMEN SAJA (DILARANG AKSI KEDUA): Frame ini menggambarkan HANYA satu momen aksi utama "${primaryAction.canonical}". ${primaryAction.dynamicPoseGuidance}
 - DILARANG KATA/POSE KONFLIK (TERMASUK DALAM KALIMAT NEGATIF): Jangan menulis kata kerja atau pose yang bertentangan dengan "${primaryAction.canonical}" seperti: ${forbiddenConflictPreview}, atau frasa "di depan mangkuk/piring/pintu". JANGAN tulis kata-kata terlarang itu meskipun dalam bentuk sangkalan seperti "bukan duduk" atau "tidak diam" (karena model gambar tetap menggambar kata yang tertulis!).
 - OBJEK SEKUNDER HANYA DI LATAR JAUH: ${primaryAction.backgroundObjectRule}`
       : `ATURAN SATU MOMEN, SATU AKSI:
-- Langsung buka kalimat pertama dengan nama karakter/subjek (${subjectLeadName}) melakukan aksi utama adegan tanpa awalan "Frame ${params.frameIndex + 1}:", nama lokasi dulu, atau jenis shot dulu.
+- Langsung buka kalimat pertama dengan ${openerInstruction}, tanpa awalan "Frame ${params.frameIndex + 1}:", nama lokasi dulu, atau jenis shot dulu.
 - Fokus pada SATU momen aksi utama saja tanpa mencampur dua pose yang bertentangan.`;
 
     const systemInstruction = `Kamu adalah Prompt Engineer AI profesional untuk Storyboard visual.
@@ -1304,7 +1420,7 @@ ATURAN RENDER KETAT (DILARANG MENAMBAH FAKTA/AKSI BARU):
 - WAJIB menyebut kata kunci pembeda dari adegan ini secara nyata: ${distinctiveKeywords.join(", ") || cleanSceneQuote}.
 
 WAJIB mencakup ke-6 unsur berikut secara menyatu dan konkret:
-1. Pembuka Aksi Utama, Karakter & Pose: WAJIB buka kalimat pertama langsung dengan "${actionOpenerExample} ..." (TANPA awalan "Frame X:", tanpa nama lokasi dulu, tanpa label kamera dulu!). Render pose & gerak tubuh/kaki/tangan/ekor persis seperti yang tertulis pada adegan detail (tanpa menambah aksi kedua), ekspresi wajah sesuai emosi frame ini, serta sebutkan NAMA dan KATA CIRI FISIK KARAKTER PERSIS seperti di Buku Karakter (contoh: jika ciri menyebut warna "oren", WAJIB tulis kata "oren" persis — DILARANG menggantinya dengan "jingga", "oranye", "cokelat", atau menghilangkannya!).
+1. Pembuka Aksi Utama, Karakter & Pose: WAJIB buka kalimat pertama langsung dengan ${openerInstruction} (TANPA awalan "Frame X:", tanpa nama lokasi dulu, tanpa label kamera dulu!). Render pose & gerak tubuh/kaki/tangan/ekor persis seperti yang tertulis pada adegan detail (tanpa menambah aksi kedua), ekspresi wajah sesuai emosi frame ini, serta sebutkan NAMA dan KATA CIRI FISIK KARAKTER PERSIS seperti di Buku Karakter (contoh: jika ciri menyebut warna "oren", WAJIB tulis kata "oren" persis — DILARANG menggantinya dengan "jingga", "oranye", "cokelat", atau menghilangkannya!). ARAH PANDANG & SUDUT TUBUH: bila seorang tokoh melihat/menatap/memandang sesuatu, WAJIB sebutkan arah mata, arah kepala, dan sudut tubuh mengarah ke objek/tokoh tersebut — DILARANG menatap kamera kecuali adegan secara eksplisit menyuruhnya menatap kamera.
 2. Kamera & Komposisi (setelah atau di dalam lanjutan kalimat, BUKAN di kata pertama prompt): sebut sudut/jarak kamera (${params.cameraAngle}), penempatan subjek di bingkai, serta kedalaman latar depan/tengah/belakang.
 3. Detail Latar & Properti Nyata: render detail ruangan/lingkungan KHUSUS yang tertulis atau langsung melekat pada adegan detail "${cleanSceneQuote}" (acuan lokasi: ${params.location}) — jangan menciptakan benda/aksi cerita di luar adegan detail ini, dan objek tujuan sekunder (jika ada) hanya terlihat jauh di latar belakang agar tidak memicu pose diam!
 4. Warna & Palet: jelaskan palet warna dominan dan kontras warna antara karakter dengan latar.
@@ -1324,7 +1440,7 @@ Tulis isi "imagePrompt" dalam bahasa ${langLabel} (pertahankan istilah shot kame
       : "warna konsisten";
 
     const userPrompt = `Render adegan detail Frame ${params.frameIndex + 1} dari ${params.totalFrames} menjadi prompt gambar final (HANYA render adegan detail ini, DILARANG menambah aksi/pose/fakta di luar adegan detail):
-- PEMBUKA WAJIB KALIMAT PERTAMA: langsung mulai dengan "${actionOpenerExample} ..." (JANGAN mulai dengan "Frame ${params.frameIndex + 1}:", "${params.location}", atau "${params.cameraAngle}")!
+- PEMBUKA WAJIB KALIMAT PERTAMA: langsung mulai dengan ${openerInstruction} (JANGAN mulai dengan "Frame ${params.frameIndex + 1}:", "${params.location}", atau "${params.cameraAngle}")!
 - AKSI TUNGGAL EKSKLUSIF (SATU MOMEN SAJA): ${primaryAction ? `"${primaryAction.canonical}" — ${primaryAction.dynamicPoseGuidance}` : `"${cleanSceneQuote}"`}
 ${primaryAction ? `- KATA/POSE TERLARANG (jangan ditulis di mana pun, bahkan dalam kalimat larangan): ${forbiddenConflictPreview}, di depan mangkuk/piring.` : ""}
 - ADEGAN DETAIL SUMBER TUNGGAL FRAME INI: "${cleanSceneQuote}"
@@ -1354,7 +1470,7 @@ ${charLines}`;
         params.scenePrompt,
         params.location,
         params.cameraAngle,
-        ...charsForPrompt.flatMap((c) => [c.name, c.signatureColors, c.face, c.hair]),
+        ...charsForPrompt.flatMap((c) => [c.name, c.signatureColors, safePermanentFace(c.face || ""), c.hair]),
       ]
         .join(" ")
         .toLowerCase()
@@ -1385,7 +1501,7 @@ ${charLines}`;
     const sceneKeywords = Array.from(sceneKeywordTokens);
 
     const normalizeOutput = (rawText: string): string => {
-      let cleaned = sanitizeImageOnlySubject(rawText, false);
+      let cleaned = stripActionPlaceholder(sanitizeImageOnlySubject(rawText, false));
       if (!params.allowPhotorealistic) {
         cleaned = stripNonRealisticConflicts(cleaned);
       }
@@ -1738,16 +1854,25 @@ ${charLines}`;
       const nextInjected = [...currentInjected];
       for (const ch of checkedChars) {
         const missingTraits: string[] = [];
-        for (const val of [ch.signatureColors, ch.hair, ch.face, ch.outfit, ch.age]) {
+        const traitEntries: Array<[string, string]> = [
+          ["colors", ch.signatureColors],
+          ["hair", ch.hair],
+          ["face", ch.face],
+          ["outfit", ch.outfit],
+          ["age", ch.age],
+        ];
+        for (const [label, val] of traitEntries) {
           let cleanVal = cleanPunctuationSpacing(val).replace(/[.]+$/, "").trim();
           if (!allowPhoto) {
             cleanVal = stripNonRealisticConflicts(cleanVal).replace(/[.]+$/, "").trim();
           }
           if (!cleanVal) continue;
+          if (label === "face" && isExpressionOnlyFaceTrait(cleanVal)) continue;
           const traitParts = cleanVal
             .split(/\s*[,;]\s*/)
             .map((p) => cleanPunctuationSpacing(p).replace(/[.]+$/, "").trim())
-            .filter(Boolean);
+            .filter(Boolean)
+            .filter((p) => !(label === "face" && isExpressionOnlyFaceTrait(p)));
           for (const tp of traitParts) {
             if (!isTraitAlreadyCovered(`${currentPrompt} ${missingTraits.join(", ")}`, tp)) {
               missingTraits.push(tp);

@@ -150,3 +150,45 @@ export function characterMatchesText(ch: AgentBibleCharacter, haystackLower: str
   }
   return characterMatchesSpecies(ch, haystackLower);
 }
+
+/**
+ * Find the earliest index in `haystackLower` where a character is mentioned
+ * (by full name, non-generic first name word, or matching species synonym).
+ */
+export function findCharacterFirstMatchIndex(
+  ch: AgentBibleCharacter,
+  haystackLower: string
+): number {
+  const full = ch.name.trim().toLowerCase();
+  if (!full || !haystackLower) return Number.POSITIVE_INFINITY;
+  let best = Number.POSITIVE_INFINITY;
+  const fullMatch = haystackLower.match(new RegExp(`\\b${escapeRegExp(full)}\\b`, "i"));
+  if (fullMatch && typeof fullMatch.index === "number" && fullMatch.index < best) {
+    best = fullMatch.index;
+  }
+  const firstWord = full.split(/\s+/)[0] || "";
+  if (firstWord.length >= 3 && !GENERIC_CHAR_TOKENS.has(firstWord)) {
+    const firstMatch = haystackLower.match(new RegExp(`\\b${escapeRegExp(firstWord)}\\b`, "i"));
+    if (firstMatch && typeof firstMatch.index === "number" && firstMatch.index < best) {
+      best = firstMatch.index;
+    }
+  }
+  const charIdentity = `${ch.name} ${ch.face} ${ch.hair}`.toLowerCase();
+  for (const rx of SUBJECT_SPECIES_SYNONYMS) {
+    if (rx.test(charIdentity)) {
+      const m = haystackLower.match(rx);
+      if (m && typeof m.index === "number" && m.index < best) {
+        best = m.index;
+      }
+    }
+  }
+  return best;
+}
+
+/**
+ * Returns true if a `face` trait value describes a momentary expression rather
+ * than a permanent facial feature (e.g. "ekspresi prihatin", "expression: sad").
+ */
+export function isExpressionOnlyFaceTrait(value: string): boolean {
+  return /^\s*(?:ekspresi|expression)\b/i.test(value);
+}

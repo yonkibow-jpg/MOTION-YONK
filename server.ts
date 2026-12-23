@@ -488,10 +488,46 @@ app.post("/api/ai/deepinfra", async (req: Request, res: Response) => {
 
   let effectivePrompt = prompt.trim();
   if (validRefImages.length > 0) {
-    const labelSummary = validRefImages
-      .map((_, i) => (refLabels[i] ? `image ${i + 1} (${refLabels[i]})` : `image ${i + 1}`))
-      .join(", ");
-    effectivePrompt = `${effectivePrompt} Strictly match character identity, fur/hair colors, outfit, and visual appearance from ${labelSummary}.`;
+    const previousFrameIndices: number[] = [];
+    const charSheetIndices: number[] = [];
+    const otherRefIndices: number[] = [];
+    for (let i = 0; i < validRefImages.length; i++) {
+      if (refLabels[i].startsWith("Previous frame")) {
+        previousFrameIndices.push(i);
+      } else if (refLabels[i].startsWith("Character sheet")) {
+        charSheetIndices.push(i);
+      } else {
+        otherRefIndices.push(i);
+      }
+    }
+
+    if (previousFrameIndices.length === 0 && charSheetIndices.length === 0) {
+      const labelSummary = validRefImages
+        .map((_, i) => (refLabels[i] ? `image ${i + 1} (${refLabels[i]})` : `image ${i + 1}`))
+        .join(", ");
+      effectivePrompt = `${effectivePrompt} Strictly match character identity, fur/hair colors, outfit, and visual appearance from ${labelSummary}.`;
+    } else {
+      if (charSheetIndices.length > 0) {
+        const charSheetSummary = charSheetIndices
+          .map((i) => (refLabels[i] ? `image ${i + 1} (${refLabels[i]})` : `image ${i + 1}`))
+          .join(", ");
+        effectivePrompt = `${effectivePrompt} Use ${charSheetSummary} only for identity (face, hair, fur colors, outfit); pose, gaze, and framing must follow the scene text.`;
+      }
+      if (otherRefIndices.length > 0) {
+        const otherSummary = otherRefIndices
+          .map((i) => (refLabels[i] ? `image ${i + 1} (${refLabels[i]})` : `image ${i + 1}`))
+          .join(", ");
+        effectivePrompt = `${effectivePrompt} Strictly match character identity, fur/hair colors, outfit, and visual appearance from ${otherSummary}.`;
+      }
+      if (previousFrameIndices.length > 0) {
+        const prevRefs = previousFrameIndices.map((i) => `image ${i + 1}`).join(", ");
+        const prevClause =
+          previousFrameIndices.length === 1
+            ? `${prevRefs} is the previous frame`
+            : `${prevRefs} are the previous frames`;
+        effectivePrompt = `${effectivePrompt} ${prevClause}, to be used only for lighting and color mood, never copying its pose, composition, camera framing, or subjects not described in this prompt.`;
+      }
+    }
   }
 
   const upstreamPayload: Record<string, unknown> = {

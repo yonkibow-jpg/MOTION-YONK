@@ -94,6 +94,7 @@ import {
   shouldAllowPhotorealistic,
   VoiceDirectorAgent,
 } from "../lib/agents";
+import { pickFrameReferenceCharacters } from "../lib/agents/frameReferences";
 import {
   checkSessionCostLimit,
   CostEstimate,
@@ -977,7 +978,20 @@ export function StoryboardPage({
       prevFrameVisualSummary,
       signal,
     });
-    const refs = await gatherReferenceBlobs(chars, previousFrameAssetId);
+    const refSelection = pickFrameReferenceCharacters(
+      buildStoryBibleFromState(chars),
+      frame.prompt
+    );
+    const selectedCharNameSet = new Set(
+      refSelection.characterNames.map((n) => n.trim().toLowerCase())
+    );
+    const selectedChars = chars.filter((c) =>
+      selectedCharNameSet.has(c.name.trim().toLowerCase())
+    );
+    const refs = await gatherReferenceBlobs(
+      selectedChars,
+      refSelection.includePreviousFrame ? previousFrameAssetId : undefined
+    );
 
     const { blob } = await generateImage({
       prompt: bundle.imagePrompt,

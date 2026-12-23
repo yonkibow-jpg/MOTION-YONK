@@ -12,7 +12,11 @@ import {
   stripGenericLightingBoilerplate,
   stripNonRealisticConflicts,
 } from "../visual";
-import { characterMatchesText, isTraitAlreadyCovered } from "../shared";
+import {
+  characterMatchesText,
+  isExpressionOnlyFaceTrait,
+  isTraitAlreadyCovered,
+} from "../shared";
 
 export const ConsistencyGuardAgent = {
   /**
@@ -114,10 +118,12 @@ export const ConsistencyGuardAgent = {
             cleanVal = stripNonRealisticConflicts(cleanVal).replace(/[.]+$/, "").trim();
           }
           if (!cleanVal) continue;
+          if (label === "face" && isExpressionOnlyFaceTrait(cleanVal)) continue;
           const parts = cleanVal
             .split(/\s*[,;]\s*/)
             .map((p) => cleanPunctuationSpacing(p).replace(/[.]+$/, "").trim())
-            .filter(Boolean);
+            .filter(Boolean)
+            .filter((p) => !(label === "face" && isExpressionOnlyFaceTrait(p)));
           const keptParts = parts.filter((p) => {
             if (!includeFullBlock && isTraitAlreadyCovered(raw, p)) return false;
             if (isTraitAlreadyCovered(accumulatedTraits.join(", "), p)) return false;
