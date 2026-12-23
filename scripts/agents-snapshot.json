@@ -1,0 +1,988 @@
+{
+  "resolveConsistentLighting": {
+    "contradictionNightVsMorning": {
+      "lighting": "cool night ambient light",
+      "hadContradiction": true,
+      "sceneHasOwnLighting": false
+    },
+    "sceneHasOwnLighting": {
+      "lighting": "soft morning daylight",
+      "hadContradiction": true,
+      "sceneHasOwnLighting": false
+    },
+    "defaultProjectLight": {
+      "lighting": "Cahaya lampu hangat lembut",
+      "hadContradiction": false,
+      "sceneHasOwnLighting": false
+    }
+  },
+  "sanitizeNonRealisticPrompt": {
+    "singleLine": "Mochi berjalan. Style:.",
+    "multiLine": "SHOT: Stickman berlari.\nLOOK:, warm flat colors."
+  },
+  "buildNegativePromptForVideoModel": {
+    "veoRealistic": "",
+    "klingNonRealistic": "blurry, distorted limbs, flickering, warped face, sudden outfit change, extra fingers, text, subtitles, watermark, photorealistic, 3D render, cinematic realism, live-action skin texture",
+    "sora": ""
+  },
+  "shouldAllowPhotorealistic": {
+    "cinematic": true,
+    "stickmanOverride": false,
+    "animeStyle": false
+  },
+  "resolveEffectiveStyleSentence": {
+    "realistic": "Cinematic realism movie frame, 35mm film grain, no text or watermarks",
+    "stickman": "2D stickman illustration, clean black ink lines, expressive poses, cohesive color grading, no text or watermarks."
+  },
+  "detectSceneLocationFromText": {
+    "differentLocation": "kitchen"
+  },
+  "stripPhotorealisticTerms": "Mochi kucing oren 35mm film grain berjalan di dapur",
+  "stripGenericPromptFiller": "Mochi berjalan di dapur",
+  "formatSharedBiblePromptContext": {
+    "present": "Buku Karakter & Lokasi Bersama (rujukan ciri tetap; pencahayaan ditentukan khusus proyek ini):\nJudul: Mochi Bangun\nLokasi tetap: Rumah kayu hangat\nKarakter:\n- Mochi: face=Wajah kucing oren bermata bulat besar, hair=Bulu oren pendek halus dengan bercak putih, age=Kucing muda, outfit=Kalung merah kecil tanpa pakaian, colors=Oren, putih, coklat muda\n- Rina: face=Wajah ramah tersenyum, hair=Rambut hitam sebahu, age=Dewasa muda, outfit=Sweter krem santai, colors=Krem, hitam",
+    "empty": ""
+  },
+  "ConsistencyGuardAgent": {
+    "detectRelevantCharacters": {
+      "mochiOnly": [
+        "Mochi"
+      ],
+      "both": [
+        "Mochi",
+        "Rina"
+      ]
+    },
+    "enforcePromptConsistency": {
+      "prompt": "Mochi berjalan melangkah di dapur. Characters: Mochi (colors: Oren, putih, coklat muda, age Kucing muda, face: Wajah kucing oren bermata bulat besar, hair: Bulu oren pendek halus dengan bercak putih, outfit: Kalung merah kecil tanpa pakaian). Setting: Dapur (Lantai ubin hangat dengan meja kayu dan mangkuk keramik putih). Lighting: Cahaya matahari pagi lembut dari jendela.",
+      "injectedNotes": [
+        "Ciri \"Mochi\"",
+        "Lokasi \"Dapur\"",
+        "Pencahayaan proyek"
+      ]
+    }
+  },
+  "DirectorAgent": {
+    "clampShotDuration": {
+      "tooHigh": 8,
+      "tooLow": 2,
+      "invalid": 5,
+      "valid": 6.2
+    },
+    "normalizeTempo": {
+      "slow": "lambat",
+      "fast": "cepat",
+      "default": "sedang"
+    },
+    "inferTempo": {
+      "fastAction": "cepat",
+      "slowAtmosphere": "lambat",
+      "fallback": "sedang"
+    },
+    "pickVariedCameraAngle": {
+      "first": "Wide establishing shot",
+      "repeatAvoided": "Medium shot",
+      "emotionCloseUp": "Close-up shot"
+    },
+    "normalizeCameraMotion": {
+      "explicit": "Smooth dolly in",
+      "slow": "Static atau slow push-in halus",
+      "medium": "Gentle pan stabil mengikuti subjek",
+      "fast": "Dynamic tracking cepat atau quick push-in"
+    },
+    "normalizeTransitionNote": {
+      "firstFrame": "",
+      "sameLocationSuppressed": "",
+      "locationChanged": "Pindah lokasi ke Dapur",
+      "timeShiftHint": "Pindah waktu/adegan (dissolve singkat)"
+    }
+  },
+  "StoryWriterAgent": {
+    "splitTextByMaxWords": [
+      "Mochi kucing oren bangun tidur",
+      "lalu berjalan pelan menuju dapur",
+      "pagi ini"
+    ],
+    "truncateToMaxWords": {
+      "trimmed": {
+        "text": "Satu dua tiga empat",
+        "trimmed": true
+      },
+      "unchanged": {
+        "text": "Satu dua tiga",
+        "trimmed": false
+      }
+    },
+    "countWords": {
+      "sentence": 4,
+      "empty": 0
+    }
+  },
+  "VoiceDirectorAgent": {
+    "normalizeDirection": {
+      "normal": {
+        "emotion": "penasaran hangat",
+        "pace": "normal",
+        "pauseCue": "jeda 0.4 detik",
+        "pitchHint": "sedikit naik (+1 st)",
+        "rateMultiplier": 1.04,
+        "pauseSec": 0.4
+      },
+      "dedupedFast": {
+        "emotion": "mendesak dinamis",
+        "pace": "cepat",
+        "pauseCue": "jeda singkat (0.18 detik)",
+        "pitchHint": "tinggi ekspresif (+2 st)",
+        "rateMultiplier": 1.18,
+        "pauseSec": 0.18
+      }
+    },
+    "buildTtsStylePrompt": "suara narator hangat, ramah, emotion: penasaran hangat, pitch: sedikit naik (+1 st), speaking rate: 1.04x (balanced natural pace), pause: 0.4s (jeda 0.4 detik), spoken clearly in Indonesian"
+  },
+  "formatVoiceDirectionLabel": "penasaran hangat · tempo normal · jeda 0,4 detik",
+  "deduplicatePromptSentences": "Mochi berjalan di dapur. Ekornya terangkat seimbang. Cahaya pagi terasa hangat.",
+  "extractDetailedImagePromptFromLlmResponse": {
+    "fencedJson": {
+      "imagePrompt": "Mochi berjalan melangkah pelan menyusuri lantai dapur menuju mangkuk putih kosong di kejauhan.",
+      "source": "json"
+    },
+    "parsedObject": {
+      "imagePrompt": "Mochi melompat gembira di dapur dengan kaki terangkat penuh energi.",
+      "source": "json"
+    },
+    "descriptiveFallback": {
+      "imagePrompt": "Berikut prompt gambar final: Mochi berjalan pelan dengan satu kaki terangkat di lantai ubin dapur hangat sementara mangkuk putih kosong tampak di kejauhan.",
+      "source": "descriptive-text"
+    },
+    "refusalRejected": {
+      "imagePrompt": "",
+      "source": "none"
+    }
+  },
+  "extractPrimarySceneAction": {
+    "frame1": {
+      "canonical": "menguap",
+      "acceptedForms": [
+        "menguap",
+        "bangun",
+        "terbangun",
+        "menggeliat",
+        "yawning",
+        "waking"
+      ],
+      "isDynamicMotion": true,
+      "dynamicPoseGuidance": "SATU MOMEN BANGUN & MENGUAP: mulut terbuka lebar menguap, mata setengah terpejam mengantuk di atas alas tidur.",
+      "conflictingActions": [
+        "berjalan",
+        "berlari",
+        "melompat",
+        "berdiri",
+        "jongkok",
+        "menatap",
+        "memandang",
+        "walking",
+        "running",
+        "jumping",
+        "standing",
+        "staring"
+      ],
+      "conflictingPhrases": [
+        {
+          "__regex": "\\bdi\\s+depan\\s+(?:mangkuk|piring|pintu|meja|wadah|tempat\\s+makan)\\b",
+          "flags": "i"
+        },
+        {
+          "__regex": "\\btepat\\s+di\\s+depan\\s+(?:mangkuk|piring|pintu|meja|wadah)\\b",
+          "flags": "i"
+        },
+        {
+          "__regex": "\\b(?:sambil|sembari)\\s+(?:menatap|memandang|melihat|duduk|berdiri)\\b",
+          "flags": "i"
+        },
+        {
+          "__regex": "\\bstanding\\s+still\\b",
+          "flags": "i"
+        },
+        {
+          "__regex": "\\bsitting\\s+still\\b",
+          "flags": "i"
+        },
+        {
+          "__regex": "\\bin\\s+front\\s+of\\s+(?:the\\s+)?(?:bowl|plate|dish)\\b",
+          "flags": "i"
+        },
+        {
+          "__regex": "\\bpose\\s+diam\\b",
+          "flags": "i"
+        },
+        {
+          "__regex": "\\bduduk\\s+manis\\b",
+          "flags": "i"
+        },
+        {
+          "__regex": "\\bberdiri\\s+diam\\b",
+          "flags": "i"
+        }
+      ],
+      "backgroundObjectRule": "Pertahankan suasana tempat tidur/istirahat tanpa properti dapur atau aksi luar kamar.",
+      "priority": 86
+    },
+    "frame2": {
+      "canonical": "berjalan",
+      "acceptedForms": [
+        "berjalan",
+        "melangkah",
+        "menelusuri",
+        "menyusuri",
+        "berkeliling",
+        "walking",
+        "stepping",
+        "strolling"
+      ],
+      "isDynamicMotion": true,
+      "dynamicPoseGuidance": "SATU MOMEN BERJALAN AKTIF: perkuat aksi berjalan di seluruh prompt — kaki-kaki sedang melangkah nyata dengan satu kaki terangkat di tengah langkah, kaki lainnya mendorong lantai, tubuh condong bergerak maju, posisi jelas di tengah perjalanan.",
+      "conflictingActions": [
+        "duduk",
+        "diam",
+        "berdiri",
+        "jongkok",
+        "berjongkok",
+        "tidur",
+        "tertidur",
+        "berbaring",
+        "terbaring",
+        "menguap",
+        "menatap",
+        "memandang",
+        "menunggu",
+        "bersimpuh",
+        "sitting",
+        "seated",
+        "standing",
+        "sleeping",
+        "staring",
+        "gazing",
+        "motionless",
+        "lying"
+      ],
+      "conflictingPhrases": [
+        {
+          "__regex": "\\bdi\\s+depan\\s+(?:mangkuk|piring|pintu|meja|wadah|tempat\\s+makan)\\b",
+          "flags": "i"
+        },
+        {
+          "__regex": "\\btepat\\s+di\\s+depan\\s+(?:mangkuk|piring|pintu|meja|wadah)\\b",
+          "flags": "i"
+        },
+        {
+          "__regex": "\\b(?:sambil|sembari)\\s+(?:menatap|memandang|melihat|duduk|berdiri)\\b",
+          "flags": "i"
+        },
+        {
+          "__regex": "\\bstanding\\s+still\\b",
+          "flags": "i"
+        },
+        {
+          "__regex": "\\bsitting\\s+still\\b",
+          "flags": "i"
+        },
+        {
+          "__regex": "\\bin\\s+front\\s+of\\s+(?:the\\s+)?(?:bowl|plate|dish)\\b",
+          "flags": "i"
+        },
+        {
+          "__regex": "\\bpose\\s+diam\\b",
+          "flags": "i"
+        },
+        {
+          "__regex": "\\bduduk\\s+manis\\b",
+          "flags": "i"
+        },
+        {
+          "__regex": "\\bberdiri\\s+diam\\b",
+          "flags": "i"
+        }
+      ],
+      "backgroundObjectRule": "Objek sekunder (seperti mangkuk kosong) HANYA boleh disebut sebagai latar jauh di kejauhan (contoh: 'mangkuk kosong terlihat di lantai dapur di kejauhan'), BUKAN objek yang berada di depan karakter atau dipandangi.",
+      "priority": 90
+    },
+    "frame3": {
+      "canonical": "melompat",
+      "acceptedForms": [
+        "melompat",
+        "lompat",
+        "meloncat",
+        "loncat",
+        "melompati",
+        "jumping",
+        "leaping",
+        "terbang ke udara"
+      ],
+      "isDynamicMotion": true,
+      "dynamicPoseGuidance": "SATU MOMEN LOMPATAN DI UDARA: kaki-kaki terangkat lepas dari lantai di tengah lompatan penuh energi, tubuh melengkung dinamis ke atas/depan, ekor mengayun seimbang — momen berada di udara saat melompat.",
+      "conflictingActions": [
+        "duduk",
+        "diam",
+        "berdiri",
+        "jongkok",
+        "berjongkok",
+        "tidur",
+        "tertidur",
+        "berbaring",
+        "terbaring",
+        "menguap",
+        "menatap",
+        "memandang",
+        "menunggu",
+        "bersimpuh",
+        "sitting",
+        "seated",
+        "standing",
+        "sleeping",
+        "staring",
+        "gazing",
+        "motionless",
+        "lying"
+      ],
+      "conflictingPhrases": [
+        {
+          "__regex": "\\bdi\\s+depan\\s+(?:mangkuk|piring|pintu|meja|wadah|tempat\\s+makan)\\b",
+          "flags": "i"
+        },
+        {
+          "__regex": "\\btepat\\s+di\\s+depan\\s+(?:mangkuk|piring|pintu|meja|wadah)\\b",
+          "flags": "i"
+        },
+        {
+          "__regex": "\\b(?:sambil|sembari)\\s+(?:menatap|memandang|melihat|duduk|berdiri)\\b",
+          "flags": "i"
+        },
+        {
+          "__regex": "\\bstanding\\s+still\\b",
+          "flags": "i"
+        },
+        {
+          "__regex": "\\bsitting\\s+still\\b",
+          "flags": "i"
+        },
+        {
+          "__regex": "\\bin\\s+front\\s+of\\s+(?:the\\s+)?(?:bowl|plate|dish)\\b",
+          "flags": "i"
+        },
+        {
+          "__regex": "\\bpose\\s+diam\\b",
+          "flags": "i"
+        },
+        {
+          "__regex": "\\bduduk\\s+manis\\b",
+          "flags": "i"
+        },
+        {
+          "__regex": "\\bberdiri\\s+diam\\b",
+          "flags": "i"
+        }
+      ],
+      "backgroundObjectRule": "Jika ada objek/aktor lain (mis. pemilik atau ikan), tampilkan sebagai konteks ruang yang memicu lompatan di kejauhan/tepi bingkai tanpa membuat subjek utama duduk atau berdiri diam menatapnya.",
+      "priority": 100
+    },
+    "staticDuduk": {
+      "canonical": "duduk",
+      "acceptedForms": [
+        "duduk",
+        "bersantai",
+        "jongkok",
+        "berjongkok",
+        "sitting",
+        "seated"
+      ],
+      "isDynamicMotion": false,
+      "dynamicPoseGuidance": "SATU MOMEN DUDUK: tubuh bertumpu tenang pada posisi duduk yang jelas.",
+      "conflictingActions": [
+        "berjalan",
+        "berlari",
+        "melompat",
+        "tidur",
+        "tertidur",
+        "berbaring",
+        "walking",
+        "running",
+        "jumping",
+        "sleeping"
+      ],
+      "conflictingPhrases": [],
+      "backgroundObjectRule": "Objek sekitar menjadi konteks tempat duduk tanpa aksi berpindah tempat.",
+      "priority": 40
+    },
+    "noVerb": null
+  },
+  "extractDistinctiveSceneKeywords": {
+    "frame1": [
+      "menguap",
+      "lebar",
+      "baru",
+      "bangun",
+      "tidur",
+      "kasur",
+      "lembut",
+      "kamar"
+    ],
+    "frame2": [
+      "berjalan",
+      "dapur",
+      "empat",
+      "kaki",
+      "melangkah",
+      "pelan",
+      "mangkuk",
+      "makanannya",
+      "kosong"
+    ],
+    "frame3": [
+      "datang",
+      "membawa",
+      "ikan",
+      "segar",
+      "piring",
+      "senang",
+      "melompat",
+      "udara"
+    ]
+  },
+  "validateSceneFidelity": {
+    "goodFrame2": {
+      "ok": true,
+      "distinctiveKeywords": [
+        "berjalan",
+        "dapur",
+        "empat",
+        "kaki",
+        "melangkah",
+        "pelan",
+        "mangkuk",
+        "makanannya",
+        "kosong"
+      ],
+      "matchedKeywords": [
+        "berjalan",
+        "dapur",
+        "kaki",
+        "melangkah",
+        "pelan",
+        "mangkuk",
+        "kosong"
+      ],
+      "bleedWordsFound": [],
+      "primaryAction": {
+        "canonical": "berjalan",
+        "acceptedForms": [
+          "berjalan",
+          "melangkah",
+          "menelusuri",
+          "menyusuri",
+          "berkeliling",
+          "walking",
+          "stepping",
+          "strolling"
+        ],
+        "isDynamicMotion": true,
+        "dynamicPoseGuidance": "SATU MOMEN BERJALAN AKTIF: perkuat aksi berjalan di seluruh prompt — kaki-kaki sedang melangkah nyata dengan satu kaki terangkat di tengah langkah, kaki lainnya mendorong lantai, tubuh condong bergerak maju, posisi jelas di tengah perjalanan.",
+        "conflictingActions": [
+          "duduk",
+          "diam",
+          "berdiri",
+          "jongkok",
+          "berjongkok",
+          "tidur",
+          "tertidur",
+          "berbaring",
+          "terbaring",
+          "menguap",
+          "menatap",
+          "memandang",
+          "menunggu",
+          "bersimpuh",
+          "sitting",
+          "seated",
+          "standing",
+          "sleeping",
+          "staring",
+          "gazing",
+          "motionless",
+          "lying"
+        ],
+        "conflictingPhrases": [
+          {
+            "__regex": "\\bdi\\s+depan\\s+(?:mangkuk|piring|pintu|meja|wadah|tempat\\s+makan)\\b",
+            "flags": "i"
+          },
+          {
+            "__regex": "\\btepat\\s+di\\s+depan\\s+(?:mangkuk|piring|pintu|meja|wadah)\\b",
+            "flags": "i"
+          },
+          {
+            "__regex": "\\b(?:sambil|sembari)\\s+(?:menatap|memandang|melihat|duduk|berdiri)\\b",
+            "flags": "i"
+          },
+          {
+            "__regex": "\\bstanding\\s+still\\b",
+            "flags": "i"
+          },
+          {
+            "__regex": "\\bsitting\\s+still\\b",
+            "flags": "i"
+          },
+          {
+            "__regex": "\\bin\\s+front\\s+of\\s+(?:the\\s+)?(?:bowl|plate|dish)\\b",
+            "flags": "i"
+          },
+          {
+            "__regex": "\\bpose\\s+diam\\b",
+            "flags": "i"
+          },
+          {
+            "__regex": "\\bduduk\\s+manis\\b",
+            "flags": "i"
+          },
+          {
+            "__regex": "\\bberdiri\\s+diam\\b",
+            "flags": "i"
+          }
+        ],
+        "backgroundObjectRule": "Objek sekunder (seperti mangkuk kosong) HANYA boleh disebut sebagai latar jauh di kejauhan (contoh: 'mangkuk kosong terlihat di lantai dapur di kejauhan'), BUKAN objek yang berada di depan karakter atau dipandangi.",
+        "priority": 90
+      },
+      "firstVerbOk": true,
+      "conflictingActionsFound": []
+    },
+    "badHeaderOpener": {
+      "ok": false,
+      "distinctiveKeywords": [
+        "berjalan",
+        "dapur",
+        "empat",
+        "kaki",
+        "melangkah",
+        "pelan",
+        "mangkuk",
+        "makanannya",
+        "kosong"
+      ],
+      "matchedKeywords": [
+        "berjalan",
+        "dapur",
+        "mangkuk",
+        "kosong"
+      ],
+      "bleedWordsFound": [],
+      "primaryAction": {
+        "canonical": "berjalan",
+        "acceptedForms": [
+          "berjalan",
+          "melangkah",
+          "menelusuri",
+          "menyusuri",
+          "berkeliling",
+          "walking",
+          "stepping",
+          "strolling"
+        ],
+        "isDynamicMotion": true,
+        "dynamicPoseGuidance": "SATU MOMEN BERJALAN AKTIF: perkuat aksi berjalan di seluruh prompt — kaki-kaki sedang melangkah nyata dengan satu kaki terangkat di tengah langkah, kaki lainnya mendorong lantai, tubuh condong bergerak maju, posisi jelas di tengah perjalanan.",
+        "conflictingActions": [
+          "duduk",
+          "diam",
+          "berdiri",
+          "jongkok",
+          "berjongkok",
+          "tidur",
+          "tertidur",
+          "berbaring",
+          "terbaring",
+          "menguap",
+          "menatap",
+          "memandang",
+          "menunggu",
+          "bersimpuh",
+          "sitting",
+          "seated",
+          "standing",
+          "sleeping",
+          "staring",
+          "gazing",
+          "motionless",
+          "lying"
+        ],
+        "conflictingPhrases": [
+          {
+            "__regex": "\\bdi\\s+depan\\s+(?:mangkuk|piring|pintu|meja|wadah|tempat\\s+makan)\\b",
+            "flags": "i"
+          },
+          {
+            "__regex": "\\btepat\\s+di\\s+depan\\s+(?:mangkuk|piring|pintu|meja|wadah)\\b",
+            "flags": "i"
+          },
+          {
+            "__regex": "\\b(?:sambil|sembari)\\s+(?:menatap|memandang|melihat|duduk|berdiri)\\b",
+            "flags": "i"
+          },
+          {
+            "__regex": "\\bstanding\\s+still\\b",
+            "flags": "i"
+          },
+          {
+            "__regex": "\\bsitting\\s+still\\b",
+            "flags": "i"
+          },
+          {
+            "__regex": "\\bin\\s+front\\s+of\\s+(?:the\\s+)?(?:bowl|plate|dish)\\b",
+            "flags": "i"
+          },
+          {
+            "__regex": "\\bpose\\s+diam\\b",
+            "flags": "i"
+          },
+          {
+            "__regex": "\\bduduk\\s+manis\\b",
+            "flags": "i"
+          },
+          {
+            "__regex": "\\bberdiri\\s+diam\\b",
+            "flags": "i"
+          }
+        ],
+        "backgroundObjectRule": "Objek sekunder (seperti mangkuk kosong) HANYA boleh disebut sebagai latar jauh di kejauhan (contoh: 'mangkuk kosong terlihat di lantai dapur di kejauhan'), BUKAN objek yang berada di depan karakter atau dipandangi.",
+        "priority": 90
+      },
+      "firstVerbOk": false,
+      "conflictingActionsFound": [],
+      "reason": "Prompt tidak boleh diawali label \"Frame X:\" — harus langsung dimulai dengan subjek + kata kerja aksi utama \"berjalan\""
+    },
+    "badConflictingStatic": {
+      "ok": false,
+      "distinctiveKeywords": [
+        "berjalan",
+        "dapur",
+        "empat",
+        "kaki",
+        "melangkah",
+        "pelan",
+        "mangkuk",
+        "makanannya",
+        "kosong"
+      ],
+      "matchedKeywords": [
+        "berjalan",
+        "pelan",
+        "mangkuk",
+        "kosong"
+      ],
+      "bleedWordsFound": [],
+      "primaryAction": {
+        "canonical": "berjalan",
+        "acceptedForms": [
+          "berjalan",
+          "melangkah",
+          "menelusuri",
+          "menyusuri",
+          "berkeliling",
+          "walking",
+          "stepping",
+          "strolling"
+        ],
+        "isDynamicMotion": true,
+        "dynamicPoseGuidance": "SATU MOMEN BERJALAN AKTIF: perkuat aksi berjalan di seluruh prompt — kaki-kaki sedang melangkah nyata dengan satu kaki terangkat di tengah langkah, kaki lainnya mendorong lantai, tubuh condong bergerak maju, posisi jelas di tengah perjalanan.",
+        "conflictingActions": [
+          "duduk",
+          "diam",
+          "berdiri",
+          "jongkok",
+          "berjongkok",
+          "tidur",
+          "tertidur",
+          "berbaring",
+          "terbaring",
+          "menguap",
+          "menatap",
+          "memandang",
+          "menunggu",
+          "bersimpuh",
+          "sitting",
+          "seated",
+          "standing",
+          "sleeping",
+          "staring",
+          "gazing",
+          "motionless",
+          "lying"
+        ],
+        "conflictingPhrases": [
+          {
+            "__regex": "\\bdi\\s+depan\\s+(?:mangkuk|piring|pintu|meja|wadah|tempat\\s+makan)\\b",
+            "flags": "i"
+          },
+          {
+            "__regex": "\\btepat\\s+di\\s+depan\\s+(?:mangkuk|piring|pintu|meja|wadah)\\b",
+            "flags": "i"
+          },
+          {
+            "__regex": "\\b(?:sambil|sembari)\\s+(?:menatap|memandang|melihat|duduk|berdiri)\\b",
+            "flags": "i"
+          },
+          {
+            "__regex": "\\bstanding\\s+still\\b",
+            "flags": "i"
+          },
+          {
+            "__regex": "\\bsitting\\s+still\\b",
+            "flags": "i"
+          },
+          {
+            "__regex": "\\bin\\s+front\\s+of\\s+(?:the\\s+)?(?:bowl|plate|dish)\\b",
+            "flags": "i"
+          },
+          {
+            "__regex": "\\bpose\\s+diam\\b",
+            "flags": "i"
+          },
+          {
+            "__regex": "\\bduduk\\s+manis\\b",
+            "flags": "i"
+          },
+          {
+            "__regex": "\\bberdiri\\s+diam\\b",
+            "flags": "i"
+          }
+        ],
+        "backgroundObjectRule": "Objek sekunder (seperti mangkuk kosong) HANYA boleh disebut sebagai latar jauh di kejauhan (contoh: 'mangkuk kosong terlihat di lantai dapur di kejauhan'), BUKAN objek yang berada di depan karakter atau dipandangi.",
+        "priority": 90
+      },
+      "firstVerbOk": true,
+      "conflictingActionsFound": [
+        "duduk",
+        "menatap",
+        "di depan mangkuk",
+        "sambil menatap",
+        "duduk manis"
+      ],
+      "reason": "Prompt mencampur aksi/pose konflik (duduk, menatap, di depan mangkuk, sambil menatap, duduk manis) yang bertentangan dengan aksi utama \"berjalan\""
+    },
+    "badBleedFromFrame1": {
+      "ok": false,
+      "distinctiveKeywords": [
+        "berjalan",
+        "dapur",
+        "empat",
+        "kaki",
+        "melangkah",
+        "pelan",
+        "mangkuk",
+        "makanannya",
+        "kosong"
+      ],
+      "matchedKeywords": [
+        "berjalan",
+        "dapur",
+        "mangkuk",
+        "kosong"
+      ],
+      "bleedWordsFound": [
+        "sprei",
+        "bantal",
+        "membawa"
+      ],
+      "primaryAction": {
+        "canonical": "berjalan",
+        "acceptedForms": [
+          "berjalan",
+          "melangkah",
+          "menelusuri",
+          "menyusuri",
+          "berkeliling",
+          "walking",
+          "stepping",
+          "strolling"
+        ],
+        "isDynamicMotion": true,
+        "dynamicPoseGuidance": "SATU MOMEN BERJALAN AKTIF: perkuat aksi berjalan di seluruh prompt — kaki-kaki sedang melangkah nyata dengan satu kaki terangkat di tengah langkah, kaki lainnya mendorong lantai, tubuh condong bergerak maju, posisi jelas di tengah perjalanan.",
+        "conflictingActions": [
+          "duduk",
+          "diam",
+          "berdiri",
+          "jongkok",
+          "berjongkok",
+          "tidur",
+          "tertidur",
+          "berbaring",
+          "terbaring",
+          "menguap",
+          "menatap",
+          "memandang",
+          "menunggu",
+          "bersimpuh",
+          "sitting",
+          "seated",
+          "standing",
+          "sleeping",
+          "staring",
+          "gazing",
+          "motionless",
+          "lying"
+        ],
+        "conflictingPhrases": [
+          {
+            "__regex": "\\bdi\\s+depan\\s+(?:mangkuk|piring|pintu|meja|wadah|tempat\\s+makan)\\b",
+            "flags": "i"
+          },
+          {
+            "__regex": "\\btepat\\s+di\\s+depan\\s+(?:mangkuk|piring|pintu|meja|wadah)\\b",
+            "flags": "i"
+          },
+          {
+            "__regex": "\\b(?:sambil|sembari)\\s+(?:menatap|memandang|melihat|duduk|berdiri)\\b",
+            "flags": "i"
+          },
+          {
+            "__regex": "\\bstanding\\s+still\\b",
+            "flags": "i"
+          },
+          {
+            "__regex": "\\bsitting\\s+still\\b",
+            "flags": "i"
+          },
+          {
+            "__regex": "\\bin\\s+front\\s+of\\s+(?:the\\s+)?(?:bowl|plate|dish)\\b",
+            "flags": "i"
+          },
+          {
+            "__regex": "\\bpose\\s+diam\\b",
+            "flags": "i"
+          },
+          {
+            "__regex": "\\bduduk\\s+manis\\b",
+            "flags": "i"
+          },
+          {
+            "__regex": "\\bberdiri\\s+diam\\b",
+            "flags": "i"
+          }
+        ],
+        "backgroundObjectRule": "Objek sekunder (seperti mangkuk kosong) HANYA boleh disebut sebagai latar jauh di kejauhan (contoh: 'mangkuk kosong terlihat di lantai dapur di kejauhan'), BUKAN objek yang berada di depan karakter atau dipandangi.",
+        "priority": 90
+      },
+      "firstVerbOk": true,
+      "conflictingActionsFound": [],
+      "reason": "Prompt mencampur adegan/properti frame lain (sprei, bantal, membawa)"
+    }
+  },
+  "PromptEngineerAgent": {
+    "buildBundleImage": {
+      "imagePrompt": "Mochi berjalan melangkah pelan melintasi ubin lantai dapur dengan satu kaki depan terangkat di tengah langkah dan ekor terangkat seimbang, tubuh kucing oren bergerak maju aktif, sementara mangkuk kosong terlihat di lantai dapur di kejauhan dengan komposisi medium close-up hangat. Style: Cinematic realism movie frame, 35mm film grain, no text or watermarks. Aspect ratio: 16:9. Visual direction: Hangat dan alami. Characters: Mochi (colors: Oren, putih, coklat muda, age Kucing muda, face: Wajah kucing oren bermata bulat besar, hair: Bulu oren pendek halus dengan bercak putih, outfit: Kalung merah kecil tanpa pakaian). Setting: Dapur (Lantai ubin hangat dengan meja kayu dan mangkuk keramik putih). Lighting: Cahaya matahari pagi lembut dari jendela.",
+      "videoPrompt": "Medium close-up (5s): Mochi (Wajah kucing oren bermata bulat besar, Kalung merah kecil tanpa pakaian) berjalan melangkah pelan melintasi ubin lantai dapur dengan satu kaki depan terangkat di tengah langkah dan ekor terangkat seimbang, tubuh kucing oren bergerak maju aktif, sementara mangkuk kosong terlihat di lantai dapur di kejauhan dengan komposisi medium close-up hangat. The camera moves with gentle tracking and steady natural pacing. The scene is illuminated by cahaya matahari pagi lembut dari jendela. Visual aesthetic follows Cinematic realism movie frame, 35mm film grain, no text or watermarks. Hangat dan alami.",
+      "negativePrompt": "",
+      "ttsStylePrompt": "emotion: penasaran hangat, pitch: sedikit naik (+1 st), speaking rate: 1.04x (balanced natural pace), pause: 0.4s (jeda 0.4 detik), spoken clearly in Indonesian",
+      "consistencyInjected": [
+        "Ciri \"Mochi\"",
+        "Lokasi \"Dapur\"",
+        "Pencahayaan proyek"
+      ],
+      "effectiveStyleSentence": "Cinematic realism movie frame, 35mm film grain, no text or watermarks",
+      "resolvedLocation": "Dapur"
+    },
+    "buildBundleComicStickman": {
+      "imagePrompt": "Wide establishing shot. Budi stickman berlari cepat di taman siang hari. Pose & expression: Berlari gembira sambil melambaikan tangan. Comic artwork only; no text, speech bubbles, captions, or letters. Style: 2D stickman illustration, clean black ink lines, expressive poses, cohesive color grading, no text or watermarks. Aspect ratio: 4:3. Characters: Budi (colors: merah, age Remaja, face: Garis senyum sederhana, hair: Tanpa rambut, outfit: Stickman hitam sederhana dengan syal merah). Setting: Taman kota. Lighting: Siang cerah bersih.",
+      "videoPrompt": "Budi stickman berlari cepat di taman siang hari at taman kota. Camera: Wide establishing shot, Dynamic tracking cepat atau quick push-in. 4s, brisk dynamic pacing.",
+      "negativePrompt": "blurry, distorted limbs, flickering, warped face, sudden outfit change, extra fingers, text, subtitles, watermark, photorealistic, 3D render, cinematic realism, live-action skin texture",
+      "ttsStylePrompt": "emotion: penasaran hangat, pitch: sedikit naik (+1 st), speaking rate: 1.04x (balanced natural pace), pause: 0.35s (jeda 0.35 detik setelah kalimat pembuka), spoken clearly in Indonesian",
+      "consistencyInjected": [
+        "Ciri \"Budi\"",
+        "Lokasi \"Taman kota\"",
+        "Pencahayaan proyek"
+      ],
+      "effectiveStyleSentence": "2D stickman illustration, clean black ink lines, expressive poses, cohesive color grading, no text or watermarks.",
+      "resolvedLocation": "Taman kota"
+    },
+    "buildVideoPrompt": "Medium close-up, Gentle pan (steady pacing). Motion & action: Mochi berjalan melangkah pelan di dapur. Lighting: Cahaya pagi lembut. Spoken line (Indonesian): \"Waktunya sarapan!\". Style: Cinematic movie frame, 35mm film grain. Visual direction: Hangat alami.",
+    "formatMotionPromptForModel": {
+      "veo": {
+        "targetModel": "Veo 3.1",
+        "videoPrompt": "Medium close-up (5s): Mochi (Wajah kucing oren bermata bulat besar, Kalung merah kecil tanpa pakaian) berjalan di lantai dapur. The camera moves with gentle tracking and steady natural pacing. The scene is illuminated by cahaya matahari pagi lembut dari jendela. Visual aesthetic follows Cinematic realism movie frame.",
+        "negativePrompt": ""
+      },
+      "seedance": {
+        "targetModel": "Seedance",
+        "videoPrompt": "Gambar pertama (First frame): Kunci identitas Mochi dan gaya (Cinematic realism movie frame) dari frame pertama.\nSubjek & aksi: Mochi (Wajah kucing oren bermata bulat besar, Kalung merah kecil tanpa pakaian) berjalan di lantai dapur.\nGerak kamera: Medium close-up, Gentle pan stabil mengikuti subjek, 5 detik (tempo stabil).\nCahaya: Cahaya matahari pagi lembut dari jendela.\nSuasana: Hangat, penasaran, santai.",
+        "negativePrompt": "blurry, distorted limbs, flickering, warped face, sudden outfit change, extra fingers, text, subtitles, watermark"
+      },
+      "kling": {
+        "targetModel": "Kling",
+        "videoPrompt": "Budi stickman berlari cepat at taman kota. Camera: Wide shot, Dynamic tracking cepat atau quick push-in. 4s, brisk dynamic pacing.",
+        "negativePrompt": "blurry, distorted limbs, flickering, warped face, sudden outfit change, extra fingers, text, subtitles, watermark, photorealistic, 3D render, cinematic realism, live-action skin texture"
+      }
+    }
+  },
+  "pickExpectedCharacterTraits": [
+    {
+      "name": "Mochi",
+      "age": "Kucing muda",
+      "face": "Wajah kucing oren bermata bulat besar",
+      "hair": "Bulu oren pendek halus dengan bercak putih",
+      "outfit": "Kalung merah kecil tanpa pakaian",
+      "signatureColors": "Oren, putih, coklat muda"
+    }
+  ],
+  "QualityCriticAgent": {
+    "evaluatePlanPass": {
+      "checkedAt": "<timestamp>",
+      "passed": true,
+      "repairedOnce": false,
+      "issues": [],
+      "repairReasons": [],
+      "summary": "Lolos cek Kritikus: 1 item lengkap, konsisten, dan siap generate."
+    },
+    "evaluatePlanFail": {
+      "checkedAt": "<timestamp>",
+      "passed": false,
+      "repairedOnce": true,
+      "issues": [
+        "Frame 9: Gaya visual terpilih belum tercantum di prompt.",
+        "Frame 9: Informasi rasio 16:9 belum tercantum di prompt.",
+        "Frame 9: Karakter \"Mochi\" muncul di adegan tetapi belum tercantum di prompt gambar.",
+        "Frame 9: Karakter \"Mochi\" muncul di adegan tetapi belum tercantum di prompt gambar.",
+        "Frame 9: Ciri/warna kunci karakter \"Mochi\" (Oren, putih, coklat muda (+4 lainnya)) belum tercantum di prompt gambar.",
+        "Frame 9: Teks narasi kosong — isi narasi sebelum generate.",
+        "Frame 9: Dialog (15 kata) melebihi batas maksimal 10 kata.",
+        "Frame 9: Durasi 12 detik melebihi 8 detik — ubah ke ≤ 8 detik atau jepit ke 8 detik.",
+        "Frame 9: Arahan nada/tempo suara masih kosong."
+      ],
+      "repairReasons": [
+        "Uji alasan perbaikan"
+      ],
+      "summary": "Ditolak Kritikus (9 masalah): perbaiki sebelum generate."
+    },
+    "checkPromptsBeforeGeneration": {
+      "passed": true,
+      "warnings": [],
+      "checkedItems": 1
+    }
+  },
+  "CostGuardAgent": {
+    "isQuotaExhaustedError": {
+      "quota429": true,
+      "generic": false
+    },
+    "friendlyQuotaStopMessage": {
+      "image": "Kuota pembuatan gambar habis atau mencapai batas. Pembuatan gambar dihentikan otomatis tanpa mengulang panggilan gagal; hasil media lain yang sudah dibuat tetap tersimpan.",
+      "video": "Kuota pembuatan video AI habis atau mencapai batas. Proses video dihentikan otomatis tanpa mengulang panggilan gagal.",
+      "tts": "Kuota suara AI habis atau mencapai batas. Proses suara dihentikan otomatis tanpa mengulang panggilan gagal."
+    },
+    "summarizePlanCost": {
+      "images": 4,
+      "tts": 3,
+      "videos": 1,
+      "textCalls": 5,
+      "totalCalls": 13,
+      "score": 23,
+      "label": "Perkiraan 4 gambar + 3 suara + 1 video AI + 5 teks · skor biaya 23"
+    }
+  }
+}
