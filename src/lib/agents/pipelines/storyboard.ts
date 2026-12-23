@@ -8,7 +8,7 @@ import type {
   SharedStoryBible,
   StoryboardAgentPlanResult,
 } from "../types";
-import { cleanPunctuationSpacing, sanitizeImageOnlySubject } from "../text";
+import { cleanPunctuationSpacing, sanitizeImageOnlySubject, toText } from "../text";
 import {
   detectSceneLocationFromText,
   resolveEffectiveStyleSentence,
@@ -127,15 +127,34 @@ ${sharedBibleContext ? `\n${sharedBibleContext}\n` : ""}`;
     detailedScenes?: string[];
   };
 
+  const optText = (value: unknown): string | undefined =>
+    value === undefined ? undefined : toText(value);
+
+  const normalizeDetailedStory = (input: unknown): RawDetailedStoryJson => {
+    const obj =
+      input && typeof input === "object" && !Array.isArray(input)
+        ? (input as Record<string, unknown>)
+        : {};
+    return {
+      title: optText(obj.title),
+      detailedStory: optText(obj.detailedStory),
+      detailedScenes: Array.isArray(obj.detailedScenes)
+        ? obj.detailedScenes.map((item) => toText(item))
+        : [],
+    };
+  };
+
   let textCallsUsed = 1;
-  const writerRaw = await generateJsonText<RawDetailedStoryJson>({
-    prompt: writerUserPrompt,
-    systemInstruction: writerSystemInstruction,
-    responseSchema: detailedStorySchema,
-    requiredKeys: ["detailedStory", "detailedScenes"],
-    agentId: "penulis_cerita",
-    onFallbackModelUsed: ({ modelUsed }) => params.onFallbackModelUsed?.({ modelUsed }),
-  });
+  const writerRaw = normalizeDetailedStory(
+    await generateJsonText<RawDetailedStoryJson>({
+      prompt: writerUserPrompt,
+      systemInstruction: writerSystemInstruction,
+      responseSchema: detailedStorySchema,
+      requiredKeys: ["detailedStory", "detailedScenes"],
+      agentId: "penulis_cerita",
+      onFallbackModelUsed: ({ modelUsed }) => params.onFallbackModelUsed?.({ modelUsed }),
+    })
+  );
 
   const detailedStoryText = cleanPunctuationSpacing(writerRaw.detailedStory || "").trim();
   const detailedScenes: string[] = Array.from({ length: params.frameCount }, (_, i) => {
@@ -218,6 +237,12 @@ ${sharedBibleContext ? `\n${sharedBibleContext}\n` : ""}
 ATURAN:
 1. Sumber Tunggal Adegan Frame: Adegan detail hasil Penulis Cerita adalah SATU-SATUNYA sumber isi cerita tiap frame. Di setiap "frames[i].prompt", pertahankan adegan detail Frame ke-(i+1) secara utuh lengkap (siapa, aksi utama, bagaimana geraknya, di mana) tanpa memendekkannya menjadi kalimat ringkas dan tanpa menambah fakta/aksi baru di luar cerita detail.
 2. Penjaga Konsistensi:
+   - Di Buku karakter ("characters[]"), WAJIB buat 1 entri terpisah untuk SETIAP karakter hidup yang muncul di cerita, termasuk hewan dan hewan peliharaan (DILARANG menggabungkan dua karakter atau mengarang karakter baru yang tidak ada di cerita). Untuk hewan, cantumkan spesies/jenisnya secara jelas dalam deskripsi (mis. "anak kucing", "anjing") beserta warna dan aksesoris persis dari cerita.
+   - Pembagian isi field di setiap entri "characters[]" WAJIB ketat sesuai fungsinya:
+     * "face" = HANYA wajah (fitur, bentuk, ekspresi wajah; untuk hewan sertakan jenis/spesiesnya, mis. wajah anak kucing).
+     * "hair" = HANYA rambut atau bulu (DILARANG diisi pakaian, celemek, atau aksesoris).
+     * "outfit" = pakaian atau aksesoris yang dikenakan (mis. celemek, baju, atau kalung merah pada hewan).
+     * "signatureColors" = HANYA warna-warna ciri khas karakter persis dari cerita.
    - Di Buku karakter ("characters[]"), salin PERSIS setiap warna dan ciri fisik dari cerita (contoh: jika cerita menyebut kucing "oren", tulis "oren" persis di "signatureColors" dan "hair" — DILARANG menggantinya dengan warna generik lain seperti "coklat" atau menghilangkannya!).
    - WAJIB ulangi nama dan ciri kunci karakter dari Buku karakter di SETIAP "frames[].prompt" bila relevan.
    - Tulis lokasi utama proyek ("location" ringkas), lokasi SPESIFIK tiap frame di "frames[].location" (WAJIB sesuai adegan frame itu sendiri — mis. jika Frame 2 di dapur, tulis dapur, JANGAN salin kamar dari Frame 1!), pencahayaan ("lighting" HANYA sumber/arah/nuansa cahaya — JANGAN ulang furnitur/properti ruangan di lighting), dan "frames[].prompt" tanpa kata pengisi generik (no masterpiece/8k/ultra-detailed), tanpa tag gaya/larangan ("35mm film grain", "authentic textures", "no text or watermarks"), serta tanpa arahan gerak kamera. Wajib ${langNote}.${
@@ -264,15 +289,72 @@ Susun Buku karakter dan tepat ${params.frameCount} frame yang mempertahankan ade
     }>;
   };
 
+  const normalizeStoryboardJson = (input: unknown): RawStoryboardJson => {
+    const obj =
+      input && typeof input === "object" && !Array.isArray(input)
+        ? (input as Record<string, unknown>)
+        : {};
+    return {
+      title: optText(obj.title),
+      location: optText(obj.location),
+      lighting: optText(obj.lighting),
+      characters: Array.isArray(obj.characters)
+        ? obj.characters.map((ch) => {
+            const c =
+              ch && typeof ch === "object" && !Array.isArray(ch)
+                ? (ch as Record<string, unknown>)
+                : {};
+            return {
+              ...(c.id === undefined ? {} : { id: toText(c.id) }),
+              ...(c.name === undefined ? {} : { name: toText(c.name) }),
+              ...(c.face === undefined ? {} : { face: toText(c.face) }),
+              ...(c.hair === undefined ? {} : { hair: toText(c.hair) }),
+              ...(c.age === undefined ? {} : { age: toText(c.age) }),
+              ...(c.outfit === undefined ? {} : { outfit: toText(c.outfit) }),
+              ...(c.signatureColors === undefined
+                ? {}
+                : { signatureColors: toText(c.signatureColors) }),
+              ...(c.voiceTraits === undefined ? {} : { voiceTraits: toText(c.voiceTraits) }),
+            };
+          })
+        : [],
+      frames: Array.isArray(obj.frames)
+        ? obj.frames.map((fr) => {
+            const f =
+              fr && typeof fr === "object" && !Array.isArray(fr)
+                ? (fr as Record<string, unknown>)
+                : {};
+            return {
+              ...(f.prompt === undefined ? {} : { prompt: toText(f.prompt) }),
+              ...(f.narration === undefined ? {} : { narration: toText(f.narration) }),
+              ...(f.location === undefined ? {} : { location: toText(f.location) }),
+              ...(f.cameraAngle === undefined ? {} : { cameraAngle: toText(f.cameraAngle) }),
+              ...(f.cameraMotion === undefined ? {} : { cameraMotion: toText(f.cameraMotion) }),
+              ...(f.tempo === undefined ? {} : { tempo: toText(f.tempo) }),
+              ...(f.continuityNote === undefined
+                ? {}
+                : { continuityNote: toText(f.continuityNote) }),
+              ...(f.voiceEmotion === undefined ? {} : { voiceEmotion: toText(f.voiceEmotion) }),
+              ...(f.voicePace === undefined ? {} : { voicePace: toText(f.voicePace) }),
+              ...(f.voicePauseCue === undefined ? {} : { voicePauseCue: toText(f.voicePauseCue) }),
+              ...(f.durationSec === undefined ? {} : { durationSec: f.durationSec as number }),
+            };
+          })
+        : [],
+    };
+  };
+
   textCallsUsed += 1;
-  let raw = await generateJsonText<RawStoryboardJson>({
-    prompt: userPrompt,
-    systemInstruction,
-    responseSchema: schema,
-    requiredKeys: ["characters", "frames"],
-    agentId: "penulis_cerita",
-    onFallbackModelUsed: ({ modelUsed }) => params.onFallbackModelUsed?.({ modelUsed }),
-  });
+  let raw = normalizeStoryboardJson(
+    await generateJsonText<RawStoryboardJson>({
+      prompt: userPrompt,
+      systemInstruction,
+      responseSchema: schema,
+      requiredKeys: ["characters", "frames"],
+      agentId: "penulis_cerita",
+      onFallbackModelUsed: ({ modelUsed }) => params.onFallbackModelUsed?.({ modelUsed }),
+    })
+  );
 
   const structuralIssues: string[] = [];
   if (!raw.frames || raw.frames.length !== params.frameCount) {
@@ -291,14 +373,16 @@ Susun Buku karakter dan tepat ${params.frameCount} frame yang mempertahankan ade
     repairedOnce = true;
     textCallsUsed += 1;
     repairReasons.push(`Kritikus mengulang 1x penyusunan JSON karena: ${structuralIssues.join("; ")}`);
-    raw = await generateJsonText<RawStoryboardJson>({
-      prompt: `${userPrompt}\n\nPERBAIKAN WAJIB KRITIKUS: Hasilkan tepat ${params.frameCount} frame (pertahankan adegan detailnya) dan minimal 1 karakter/objek konsisten.`,
-      systemInstruction,
-      responseSchema: schema,
-      requiredKeys: ["characters", "frames"],
-      agentId: "kritikus",
-      onFallbackModelUsed: ({ modelUsed }) => params.onFallbackModelUsed?.({ modelUsed }),
-    });
+    raw = normalizeStoryboardJson(
+      await generateJsonText<RawStoryboardJson>({
+        prompt: `${userPrompt}\n\nPERBAIKAN WAJIB KRITIKUS: Hasilkan tepat ${params.frameCount} frame (pertahankan adegan detailnya) dan minimal 1 karakter/objek konsisten.`,
+        systemInstruction,
+        responseSchema: schema,
+        requiredKeys: ["characters", "frames"],
+        agentId: "kritikus",
+        onFallbackModelUsed: ({ modelUsed }) => params.onFallbackModelUsed?.({ modelUsed }),
+      })
+    );
   }
 
   const rawCharsTexts = (raw.characters ?? []).map(

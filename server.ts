@@ -690,6 +690,20 @@ app.post("/api/ai/deepinfra-text", async (req: Request, res: Response) => {
   const isAgentMode = Array.isArray(contents);
   const safeAgentId =
     typeof agentId === "string" && /^[a-z0-9_]+$/.test(agentId) ? agentId : undefined;
+  const reqStartedAt = Date.now();
+  let logModel = "unknown";
+  let reqLogged = false;
+  const logDeepInfraText = (status: number) => {
+    if (reqLogged) return;
+    reqLogged = true;
+    console.log(
+      `[deepinfra-text] agentId=${safeAgentId ?? "none"} model=${logModel} durationMs=${Date.now() - reqStartedAt} status=${status}`
+    );
+  };
+  res.once("finish", () => logDeepInfraText(res.statusCode));
+  res.once("close", () => {
+    if (!res.writableEnded) logDeepInfraText(499);
+  });
 
   if (!headerKey) {
     res.status(401).json({
@@ -726,6 +740,7 @@ app.post("/api/ai/deepinfra-text", async (req: Request, res: Response) => {
       ? model.trim().replace(/^\/+|\/+$/g, "")
       : DEEPINFRA_DEFAULT_TEXT_MODEL;
   if (!DEEPINFRA_MODEL_RE.test(safeModel)) {
+    logModel = "invalid";
     res.status(400).json({
       error: `Format Model DeepInfra tidak valid (contoh: ${DEEPINFRA_DEFAULT_TEXT_MODEL}).`,
       code: "DEEPINFRA_BAD_MODEL",
@@ -734,6 +749,7 @@ app.post("/api/ai/deepinfra-text", async (req: Request, res: Response) => {
     });
     return;
   }
+  logModel = safeModel;
 
   type OpenAiMessage = {
     role: "system" | "user" | "assistant" | "tool";
@@ -949,6 +965,9 @@ app.post("/api/ai/deepinfra-text", async (req: Request, res: Response) => {
       messages,
       temperature: 0.7,
     };
+    if (!isAgentMode && safeModel.startsWith("openai/gpt-oss")) {
+      payload.reasoning_effort = "low";
+    }
     if (isAgentMode) {
       if (openAiTools && openAiTools.length > 0) {
         payload.tools = openAiTools;

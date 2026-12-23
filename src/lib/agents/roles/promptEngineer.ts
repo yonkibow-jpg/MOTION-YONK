@@ -419,6 +419,8 @@ const GENERIC_NON_BLEED_WORDS = new Set([
   "ruang", "ruangan", "tempat", "bagian", "arah", "sisi", "latar", "mata", "ekor", "kaki",
   "tangan", "wajah", "mulut", "hidung", "telinga", "kepala", "tubuh", "badan", "bulu", "rambut",
   "ekspresi", "suasana", "gerakan", "makan", "minum", "baru", "lama",
+  "kanan", "kiri", "depan", "belakang", "atas", "bawah", "tengah", "dalam", "luar",
+  "sudut", "samping", "dekat", "jauh", "bingkai", "kamera",
 ]);
 
 const BLEED_CLUSTER_MAP: Record<string, string[]> = {
@@ -1463,7 +1465,32 @@ ${charLines}`;
           })
         : null;
 
-    const needsStrictRetry = !detailed || wordCount < 12 || (fidelityCheck !== null && !fidelityCheck.ok);
+    const isBleedOnlyFidelityFailure = (
+      check: ReturnType<typeof validateSceneFidelity>
+    ): boolean => {
+      const hasStrongMatch = check.matchedKeywords.some((w) => !GENERIC_WEAK_VERBS.has(w));
+      const missingSceneMatch =
+        check.distinctiveKeywords.length > 0 &&
+        (check.matchedKeywords.length === 0 ||
+          (check.distinctiveKeywords.length >= 3 && !hasStrongMatch));
+      return (
+        check.firstVerbOk === true &&
+        (check.conflictingActionsFound?.length ?? 0) === 0 &&
+        !missingSceneMatch &&
+        check.bleedWordsFound.length > 0
+      );
+    };
+
+    const bleedOnlyOnFirstPass =
+      Boolean(detailed && wordCount >= 12) &&
+      fidelityCheck !== null &&
+      !fidelityCheck.ok &&
+      isBleedOnlyFidelityFailure(fidelityCheck);
+
+    const needsStrictRetry =
+      !detailed ||
+      wordCount < 12 ||
+      (fidelityCheck !== null && !fidelityCheck.ok && !bleedOnlyOnFirstPass);
 
     if (needsStrictRetry) {
       callsUsed += 1;
@@ -1565,17 +1592,24 @@ ${charLines}`;
       otherFrameScenes: otherScenesClean,
     });
     if (!finalFidelity.ok) {
-      const snippet = detailed.replace(/\s+/g, " ").trim().slice(0, 180);
-      throw new AiApiError(
-        `Prompt Engineer gagal: prompt Frame ${params.frameIndex + 1} menyimpang dari adegan ("${cleanSceneQuote}") — ${finalFidelity.reason}. Cuplikan: "${snippet}"`,
-        502,
-        "PROMPT_ENGINEER_SCENE_DRIFT",
-        false,
-        `${finalFidelity.reason} | expected=${distinctiveKeywords.join(",")} | snippet=${snippet}`,
-        undefined,
-        "deepinfra",
-        "prompt_engineer"
-      );
+      const onlyBleedFailure = isBleedOnlyFidelityFailure(finalFidelity);
+      if (onlyBleedFailure) {
+        console.warn(
+          `[PromptEngineer] Frame ${params.frameIndex + 1} tetap dipakai meski terdeteksi kata bleed (${finalFidelity.bleedWordsFound.join(", ")}).`
+        );
+      } else {
+        const snippet = detailed.replace(/\s+/g, " ").trim().slice(0, 180);
+        throw new AiApiError(
+          `Prompt Engineer gagal: prompt Frame ${params.frameIndex + 1} menyimpang dari adegan ("${cleanSceneQuote}") — ${finalFidelity.reason}. Cuplikan: "${snippet}"`,
+          502,
+          "PROMPT_ENGINEER_SCENE_DRIFT",
+          false,
+          `${finalFidelity.reason} | expected=${distinctiveKeywords.join(",")} | snippet=${snippet}`,
+          undefined,
+          "deepinfra",
+          "prompt_engineer"
+        );
+      }
     }
 
     return {

@@ -10,6 +10,25 @@ const PROMPT_STOPWORDS = new Set([
   "their", "his", "her", "this", "that", "very", "clean", "clear", "simple",
 ]);
 
+export function toText(value: unknown): string {
+  if (typeof value === "string") return value;
+  if (value === null || value === undefined) return "";
+  if (typeof value === "number" || typeof value === "boolean") return String(value);
+  if (Array.isArray(value)) {
+    return value
+      .map((item) => toText(item))
+      .filter((s) => s.trim().length > 0)
+      .join(", ");
+  }
+  if (typeof value === "object") {
+    return Object.values(value as Record<string, unknown>)
+      .map((v) => toText(v))
+      .filter((s) => s.trim().length > 0)
+      .join(", ");
+  }
+  return "";
+}
+
 export function cleanPunctuationSpacing(text: string): string {
   return text
     .replace(/\(\s*\)/g, "")
