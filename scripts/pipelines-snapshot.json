@@ -1,0 +1,1110 @@
+{
+  "scenarios": {
+    "narrated_id_valid": {
+      "outcome": "success",
+      "requestCount": 1,
+      "requests": [
+        {
+          "url": "/api/ai/deepinfra-text",
+          "method": "POST",
+          "model": "meta-llama/Meta-Llama-3.1-8B-Instruct-Turbo",
+          "agentId": "penulis_cerita",
+          "expectJson": true,
+          "requiredKeys": [
+            "scenes"
+          ],
+          "systemInstruction": "Kamu adalah mesin 5 agen kreatif terpadu (Penulis Cerita, Penjaga Konsistensi, Sutradara, Pengarah Suara, Prompt Engineer) untuk video penjelas.\nTulis narasi serta judul dalam bahasa: Indonesian.\nNada gaya narasi: Storytelling Hangat (Ramah, akrab, dan ringan).\n\nATURAN KERJA 5 AGEN:\n1. Penulis Cerita: susun cerita padat berstruktur (hook pembuka kuat langsung di adegan 1 tanpa basa-basi bertele-tele, isi runtut, penutup mengena). Target total ~50 kata dibagi ~2 adegan (12-22 kata/adegan). DILARANG mengarang fakta baru, angka palsu, atau karakter tambahan yang tidak diminta topik pengguna.\n2. Penjaga Konsistensi: isi \"characters\" hanya untuk tokoh/subjek inti yang relevan (face, hair, age, outfit, signatureColors dalam Bahasa Inggris), \"location\" (nama tempat & elemen inti tanpa diulang di lighting/prompt), dan \"lighting\" (HANYA sumber, arah, dan nuansa cahaya — jangan ulang daftar furnitur/properti di lighting).\n3. Sutradara: variasikan \"cameraAngle\" antar adegan (Wide establishing shot, Medium shot, Medium close-up, Close-up shot, Low-angle) sesuai momen — jangan mengulang sudut yang sama berturut-turut. Isi \"cameraMotion\", \"tempo\" (\"lambat\" untuk suasana, \"sedang\", \"cepat\" untuk aksi), \"transitionNote\" HANYA saat benar-benar pindah lokasi/waktu (kosongkan \"\" jika adegan berlanjut di tempat yang sama), dan \"estimatedSec\" <= 8 detik.\n4. Pengarah Suara: variasikan \"voiceEmotion\", \"voicePace\" (\"lambat\"/\"normal\"/\"cepat\"), dan \"voicePauseCue\" dengan durasi detik jelas (mis. \"jeda 0.35 detik setelah hook\") agar antar adegan tidak datar.\n5. Prompt Engineer: tulis \"imagePrompt\" visual statis Bahasa Inggris yang padat (subjek, aksi, komposisi) selaras gaya \"Cinematic Realism\" dan visual direction \"Hangat pagi hari alami\". Hindari kata pengisi generik (no masterpiece/8k/ultra-detailed), jangan salin tag gaya/larangan (\"no text\", dll.), dan jangan campurkan arahan gerak kamera atau suara ke imagePrompt.",
+          "prompt": "Topik video (9:16): Kucing oren bernama Mochi bangun tidur pagi hari lalu berjalan ke dapur mencari sarapan."
+        }
+      ],
+      "result": {
+        "title": "Pagi Seru Mochi",
+        "bible": {
+          "title": "Pagi Seru Mochi",
+          "location": "Rumah kayu hangat",
+          "characters": [
+            {
+              "id": "ch_<uuid-1>",
+              "name": "Mochi",
+              "face": "Wajah kucing oren bermata bulat",
+              "hair": "Bulu oren pendek halus putih",
+              "age": "Kucing muda",
+              "outfit": "Kalung merah kecil",
+              "signatureColors": "Oren, putih"
+            }
+          ],
+          "sourceTool": "narrated-video",
+          "updatedAt": "<timestamp>",
+          "lighting": "Cahaya matahari pagi lembut dari jendela"
+        },
+        "scenes": [
+          {
+            "narration": "Matahari pagi masuk perlahan dan Mochi mulai menguap lebar di kasur.",
+            "imagePrompt": "Mochi menguap lebar di atas kasur lembut di kamar tidur pagi hari",
+            "cameraAngle": "Wide establishing shot",
+            "cameraMotion": "Slow push-in",
+            "tempo": "lambat",
+            "transitionNote": "",
+            "voiceDirection": {
+              "emotion": "hangat lembut",
+              "pace": "lambat",
+              "pauseCue": "jeda 0.5 detik",
+              "pitchHint": "hangat turun (-1 st)",
+              "rateMultiplier": 0.88,
+              "pauseSec": 0.5
+            },
+            "estimatedSec": 5
+          },
+          {
+            "narration": "Mochi berjalan pelan ke dapur mencari sarapan ikan segar favoritnya.",
+            "imagePrompt": "Mochi berjalan melangkah pelan di lantai ubin dapur menuju mangkuk keramik putih",
+            "cameraAngle": "Medium close-up",
+            "cameraMotion": "Gentle tracking",
+            "tempo": "lambat",
+            "transitionNote": "Pindah lokasi ke dapur",
+            "voiceDirection": {
+              "emotion": "penasaran ceria",
+              "pace": "lambat",
+              "pauseCue": "jeda 0.3 detik",
+              "pitchHint": "rendah hangat (-1.5 st)",
+              "rateMultiplier": 0.85,
+              "pauseSec": 0.3
+            },
+            "estimatedSec": 5
+          }
+        ],
+        "criticReport": {
+          "checkedAt": "<timestamp>",
+          "passed": true,
+          "repairedOnce": false,
+          "issues": [],
+          "repairReasons": [
+            "Penjaga Konsistensi memastikan ciri karakter relevan, lokasi, & cahaya proyek masuk ke 2 prompt gambar."
+          ],
+          "summary": "Lolos cek Kritikus: 2 adegan lengkap, konsisten, dan siap generate."
+        },
+        "costSummary": {
+          "images": 2,
+          "tts": 2,
+          "videos": 0,
+          "textCalls": 0,
+          "totalCalls": 4,
+          "score": 4,
+          "label": "Perkiraan 2 gambar + 2 suara · skor biaya 4"
+        }
+      }
+    },
+    "narrated_en_stickman_repair_valid": {
+      "outcome": "success",
+      "requestCount": 2,
+      "requests": [
+        {
+          "url": "/api/ai/deepinfra-text",
+          "method": "POST",
+          "model": "meta-llama/Meta-Llama-3.1-8B-Instruct-Turbo",
+          "agentId": "penulis_cerita",
+          "expectJson": true,
+          "requiredKeys": [
+            "scenes"
+          ],
+          "systemInstruction": "Kamu adalah mesin 5 agen terpadu (Sutradara, Penjaga Konsistensi, Pengarah Suara, Prompt Engineer).\nGunakan bahasa English untuk judul.\n\nBuku Karakter & Lokasi Bersama (rujukan ciri tetap; pencahayaan ditentukan khusus proyek ini):\nJudul: Mochi Bangun\nLokasi tetap: Rumah kayu hangat\nKarakter:\n- Mochi: face=Wajah kucing oren bermata bulat besar, hair=Bulu oren pendek halus dengan bercak putih, age=Kucing muda, outfit=Kalung merah kecil, colors=Oren, putih, coklat muda\n\nATURAN KERAS:\n1. JANGAN mengubah, menambah, mengurangi, atau memparafrase satu kata pun dari naskah pengguna. Kolom \"narration\" tiap adegan harus potongan PERSIS kata demi kata secara berurutan (12-22 kata per adegan).\n2. Penjaga Konsistensi: isi \"characters\" hanya untuk tokoh/subjek utama dari naskah (Bahasa Inggris), \"location\" ringkas, dan \"lighting\" khusus sumber/nuansa cahaya (tanpa mengulang furnitur).\n3. Sutradara: variasikan \"cameraAngle\" (Wide/Medium/Medium close-up/Close-up) sesuai momen, \"cameraMotion\", \"tempo\" (\"lambat\"/\"sedang\"/\"cepat\") sesuai isi, \"transitionNote\" HANYA saat pindah lokasi/waktu (kosongkan \"\" jika sama), dan \"estimatedSec\" <= 8 detik.\n4. Pengarah Suara: variasikan \"voiceEmotion\", \"voicePace\", dan \"voicePauseCue\" (sebut detik jeda) per adegan.\n5. Prompt Engineer: tulis \"imagePrompt\" visual statis Bahasa Inggris yang padat sesuai gaya \"Cinematic Realism\", tanpa kata pengisi generik, tanpa menyalin tag gaya/larangan, dan tanpa instruksi suara/gerak kamera. DILARANG menulis kata \"photorealistic\", \"photorealism\", atau \"realistic photo\".",
+          "prompt": "Naskah persis pengguna (16:9):\n\nBudi stickman runs through the park with a red scarf every bright morning."
+        },
+        {
+          "url": "/api/ai/deepinfra-text",
+          "method": "POST",
+          "model": "openai/gpt-oss-20b",
+          "agentId": "kritikus",
+          "expectJson": true,
+          "requiredKeys": [
+            "characters",
+            "scenes"
+          ],
+          "systemInstruction": "Kamu adalah mesin 5 agen terpadu (Sutradara, Penjaga Konsistensi, Pengarah Suara, Prompt Engineer).\nGunakan bahasa English untuk judul.\n\nBuku Karakter & Lokasi Bersama (rujukan ciri tetap; pencahayaan ditentukan khusus proyek ini):\nJudul: Mochi Bangun\nLokasi tetap: Rumah kayu hangat\nKarakter:\n- Mochi: face=Wajah kucing oren bermata bulat besar, hair=Bulu oren pendek halus dengan bercak putih, age=Kucing muda, outfit=Kalung merah kecil, colors=Oren, putih, coklat muda\n\nATURAN KERAS:\n1. JANGAN mengubah, menambah, mengurangi, atau memparafrase satu kata pun dari naskah pengguna. Kolom \"narration\" tiap adegan harus potongan PERSIS kata demi kata secara berurutan (12-22 kata per adegan).\n2. Penjaga Konsistensi: isi \"characters\" hanya untuk tokoh/subjek utama dari naskah (Bahasa Inggris), \"location\" ringkas, dan \"lighting\" khusus sumber/nuansa cahaya (tanpa mengulang furnitur).\n3. Sutradara: variasikan \"cameraAngle\" (Wide/Medium/Medium close-up/Close-up) sesuai momen, \"cameraMotion\", \"tempo\" (\"lambat\"/\"sedang\"/\"cepat\") sesuai isi, \"transitionNote\" HANYA saat pindah lokasi/waktu (kosongkan \"\" jika sama), dan \"estimatedSec\" <= 8 detik.\n4. Pengarah Suara: variasikan \"voiceEmotion\", \"voicePace\", dan \"voicePauseCue\" (sebut detik jeda) per adegan.\n5. Prompt Engineer: tulis \"imagePrompt\" visual statis Bahasa Inggris yang padat sesuai gaya \"Cinematic Realism\", tanpa kata pengisi generik, tanpa menyalin tag gaya/larangan, dan tanpa instruksi suara/gerak kamera. DILARANG menulis kata \"photorealistic\", \"photorealism\", atau \"realistic photo\".",
+          "prompt": "Naskah persis pengguna (16:9):\n\nBudi stickman runs through the park with a red scarf every bright morning.\n\nPERBAIKAN WAJIB KRITIKUS: Pastikan \"characters\" minimal 1 subjek/karakter relevan, \"location\", \"lighting\", dan \"scenes\" terisi lengkap."
+        }
+      ],
+      "result": {
+        "title": "Stickman Morning Sprint",
+        "bible": {
+          "title": "Stickman Morning Sprint",
+          "location": "City park",
+          "characters": [
+            {
+              "id": "ch_<uuid-1>",
+              "name": "Budi",
+              "face": "Simple smiling line face",
+              "hair": "None",
+              "age": "Teen",
+              "outfit": "Black stickman figure with red scarf",
+              "signatureColors": "Black, red"
+            }
+          ],
+          "sourceTool": "narrated-video",
+          "updatedAt": "<timestamp>",
+          "lighting": "Bright clear daylight"
+        },
+        "scenes": [
+          {
+            "narration": "Budi grabs his red scarf and sprints across the sunny park path.",
+            "imagePrompt": "Budi stickman running happily across a flat 2D park path in daylight",
+            "cameraAngle": "Wide establishing shot",
+            "cameraMotion": "Quick tracking",
+            "tempo": "cepat",
+            "transitionNote": "",
+            "voiceDirection": {
+              "emotion": "energetic bright",
+              "pace": "cepat",
+              "pauseCue": "0.2s pause",
+              "pitchHint": "naik fokus (+1.5 st)",
+              "rateMultiplier": 1.14,
+              "pauseSec": 0.2
+            },
+            "estimatedSec": 4
+          }
+        ],
+        "criticReport": {
+          "checkedAt": "<timestamp>",
+          "passed": false,
+          "repairedOnce": true,
+          "issues": [
+            "Adegan 1: Gaya visual terpilih belum tercantum di prompt."
+          ],
+          "repairReasons": [
+            "Kritikus mengulang 1x penyusunan JSON karena: Daftar adegan kosong; Buku karakter kosong pada rencana awal",
+            "Penjaga Konsistensi memastikan ciri karakter relevan, lokasi, & cahaya proyek masuk ke 1 prompt gambar."
+          ],
+          "summary": "Ditolak Kritikus (1 masalah): perbaiki sebelum generate."
+        },
+        "costSummary": {
+          "images": 1,
+          "tts": 1,
+          "videos": 0,
+          "textCalls": 0,
+          "totalCalls": 2,
+          "score": 2,
+          "label": "Perkiraan 1 gambar + 1 suara · skor biaya 2"
+        }
+      }
+    },
+    "narrated_fetch_fail": {
+      "outcome": "error",
+      "requestCount": 1,
+      "requests": [
+        {
+          "url": "/api/ai/deepinfra-text",
+          "method": "POST",
+          "model": "meta-llama/Meta-Llama-3.1-8B-Instruct-Turbo",
+          "agentId": "penulis_cerita",
+          "expectJson": true,
+          "requiredKeys": [
+            "scenes"
+          ],
+          "systemInstruction": "Kamu adalah mesin 5 agen kreatif terpadu (Penulis Cerita, Penjaga Konsistensi, Sutradara, Pengarah Suara, Prompt Engineer) untuk video penjelas.\nTulis narasi serta judul dalam bahasa: Indonesian.\nNada gaya narasi: Dokumenter Santai (Tenang dan reflektif).\n\nATURAN KERJA 5 AGEN:\n1. Penulis Cerita: susun cerita padat berstruktur (hook pembuka kuat langsung di adegan 1 tanpa basa-basi bertele-tele, isi runtut, penutup mengena). Target total ~38 kata dibagi ~2 adegan (12-22 kata/adegan). DILARANG mengarang fakta baru, angka palsu, atau karakter tambahan yang tidak diminta topik pengguna.\n2. Penjaga Konsistensi: isi \"characters\" hanya untuk tokoh/subjek inti yang relevan (face, hair, age, outfit, signatureColors dalam Bahasa Inggris), \"location\" (nama tempat & elemen inti tanpa diulang di lighting/prompt), dan \"lighting\" (HANYA sumber, arah, dan nuansa cahaya — jangan ulang daftar furnitur/properti di lighting).\n3. Sutradara: variasikan \"cameraAngle\" antar adegan (Wide establishing shot, Medium shot, Medium close-up, Close-up shot, Low-angle) sesuai momen — jangan mengulang sudut yang sama berturut-turut. Isi \"cameraMotion\", \"tempo\" (\"lambat\" untuk suasana, \"sedang\", \"cepat\" untuk aksi), \"transitionNote\" HANYA saat benar-benar pindah lokasi/waktu (kosongkan \"\" jika adegan berlanjut di tempat yang sama), dan \"estimatedSec\" <= 8 detik.\n4. Pengarah Suara: variasikan \"voiceEmotion\", \"voicePace\" (\"lambat\"/\"normal\"/\"cepat\"), dan \"voicePauseCue\" dengan durasi detik jelas (mis. \"jeda 0.35 detik setelah hook\") agar antar adegan tidak datar.\n5. Prompt Engineer: tulis \"imagePrompt\" visual statis Bahasa Inggris yang padat (subjek, aksi, komposisi) selaras gaya \"Cinematic Realism\". Hindari kata pengisi generik (no masterpiece/8k/ultra-detailed), jangan salin tag gaya/larangan (\"no text\", dll.), dan jangan campurkan arahan gerak kamera atau suara ke imagePrompt.",
+          "prompt": "Topik video (16:9): Petualangan singkat pagi hari di desa pegunungan berkabut."
+        }
+      ],
+      "error": {
+        "name": "AiApiError",
+        "message": "Koneksi jaringan terputus atau server lokal tidak merespons. Periksa koneksi Anda lalu coba lagi.",
+        "code": "NETWORK_ERROR",
+        "status": 0
+      }
+    },
+    "storyboard_auto_id_valid": {
+      "outcome": "success",
+      "requestCount": 5,
+      "requests": [
+        {
+          "url": "/api/ai/deepinfra-text",
+          "method": "POST",
+          "model": "meta-llama/Meta-Llama-3.1-8B-Instruct-Turbo",
+          "agentId": "penulis_cerita",
+          "expectJson": true,
+          "requiredKeys": [
+            "detailedStory",
+            "detailedScenes"
+          ],
+          "systemInstruction": "Kamu adalah Penulis Cerita AI untuk Storyboard.\nTUGAS UTAMA (TAHAP 1 — CERITA DETAIL DULU, BARU FRAME):\n1. Kembangkan masukan pengguna menjadi \"detailedStory\" (cerita detail yang utuh dan runtut) TERLEBIH DAHULU sebelum adegan frame disusun.\n2. Baru pecah cerita detail tersebut menjadi tepat 3 elemen \"detailedScenes[]\" yang akan menjadi SATU-SATUNYA SUMBER ADEGAN bagi frame.\n3. Setiap elemen \"detailedScenes[i]\" WAJIB ditulis lengkap dengan aksi eksplisit (SIAPA pelakunya dengan warna/ciri fisik persis dari input pengguna bila ada, BERBUAT APA sebagai SATU aksi utama tunggal di awal kalimat, BAGAIMANA gerakan tubuh/kaki/tangan/ekor/ekspresinya secara konkret, DI MANA lokasinya, serta objek/suasana sekitar). DILARANG menulis judul atau ringkasan 1 kalimat pendek seperti \"Kucing berjalan ke dapur\" — tulis lengkap misalnya: \"Mochi berjalan dengan empat kaki melangkah pelan menyusuri lantai menuju dapur, ekor terangkat seimbang, sementara mangkuk putih kosong terlihat di kejauhan lantai dapur.\"\n4. ATURAN SATU MOMEN, SATU AKSI PER ADEGAN: Setiap elemen \"detailedScenes[i]\" harus fokus pada SATU momen aksi tunggal saja (JANGAN menggabungkan dua pose bertentangan seperti berjalan sambil duduk atau diam menatap mangkuk).\n5. SETIA PADA MASUKAN PENGGUNA (DILARANG MENGARANG FAKTA BARU): Kembangkan kejelasan aksi, gerak tubuh, dan latar dari cerita pengguna apa adanya; bila pengguna sudah menulis cerita detail, pertahankan seluruh tokoh, warna ciri khas (mis. kata \"oren\" persis), lokasi, objek, dan urutan peristiwanya. DILARANG mengarang tokoh baru, plot baru, atau fakta cerita yang bertentangan dengan input pengguna.\nBahasa cerita dan seluruh adegan detail: Indonesian.\n",
+          "prompt": "Masukan cerita pengguna (kembangkan menjadi cerita detail terlebih dahulu lalu pecah menjadi tepat 3 adegan detail):\nKucing oren muda bernama Mochi baru bangun tidur di kasur krem kamar tidur, menguap lebar terkena sinar pagi. Ia lalu berjalan pelan ke dapur menghampiri mangkuk keramik putih kosong. Tak lama, pemiliknya Rina datang membawa sepiring ikan segar dan Mochi melompat gembira.\n\nCatatan nuansa visual: Hangat pagi hari\n\nBalas HANYA JSON {\"title\": \"...\", \"detailedStory\": \"...\", \"detailedScenes\": [3 adegan detail lengkap]}."
+        },
+        {
+          "url": "/api/ai/deepinfra-text",
+          "method": "POST",
+          "model": "meta-llama/Meta-Llama-3.1-8B-Instruct-Turbo",
+          "agentId": "penulis_cerita",
+          "expectJson": true,
+          "requiredKeys": [
+            "characters",
+            "frames"
+          ],
+          "systemInstruction": "Kamu adalah mesin agen kreatif terpadu (Penjaga Konsistensi, Sutradara, Pengarah Suara, Kritikus) untuk Storyboard.\nBuat \"Buku karakter\" detail (HANYA tokoh/objek yang benar-benar ada di cerita detail di bawah — DILARANG mengarang fakta atau karakter baru) dan tepat 3 frame berkesinambungan dari ADEGAN DETAIL yang sudah ditulis Penulis Cerita.\nGaya visual: Cinematic Realism (Cinematic realism movie frame, 35mm film grain, natural textures, no text or watermarks). Rasio: 16:9.\nBahasa proyek: Indonesian.\nPreset gaya (mode Auto): Film (Classic narrative cinema shot progression). Establish geography with wide/medium shots, move closer for emotion.\nVisual direction: Hangat pagi hari\n\nATURAN:\n1. Sumber Tunggal Adegan Frame: Adegan detail hasil Penulis Cerita adalah SATU-SATUNYA sumber isi cerita tiap frame. Di setiap \"frames[i].prompt\", pertahankan adegan detail Frame ke-(i+1) secara utuh lengkap (siapa, aksi utama, bagaimana geraknya, di mana) tanpa memendekkannya menjadi kalimat ringkas dan tanpa menambah fakta/aksi baru di luar cerita detail.\n2. Penjaga Konsistensi:\n   - Di Buku karakter (\"characters[]\"), salin PERSIS setiap warna dan ciri fisik dari cerita (contoh: jika cerita menyebut kucing \"oren\", tulis \"oren\" persis di \"signatureColors\" dan \"hair\" — DILARANG menggantinya dengan warna generik lain seperti \"coklat\" atau menghilangkannya!).\n   - WAJIB ulangi nama dan ciri kunci karakter dari Buku karakter di SETIAP \"frames[].prompt\" bila relevan.\n   - Tulis lokasi utama proyek (\"location\" ringkas), lokasi SPESIFIK tiap frame di \"frames[].location\" (WAJIB sesuai adegan frame itu sendiri — mis. jika Frame 2 di dapur, tulis dapur, JANGAN salin kamar dari Frame 1!), pencahayaan (\"lighting\" HANYA sumber/arah/nuansa cahaya — JANGAN ulang furnitur/properti ruangan di lighting), dan \"frames[].prompt\" tanpa kata pengisi generik (no masterpiece/8k/ultra-detailed), tanpa tag gaya/larangan (\"35mm film grain\", \"authentic textures\", \"no text or watermarks\"), serta tanpa arahan gerak kamera. Wajib tulis \"title\", \"continuityNote\" (catatan narasi/transisi), serta \"prompt\" setiap adegan dalam bahasa Indonesian.\n3. Sutradara & Pengarah Suara: variasikan \"cameraAngle\" antar frame (Wide establishing shot, Medium shot, Medium close-up, Close-up shot, Low-angle) sesuai momen — jangan mengulang kamera yang sama terus-menerus. Isi \"cameraMotion\", \"tempo\" (\"lambat\" untuk suasana, \"sedang\", \"cepat\" untuk aksi), \"continuityNote\" HANYA saat pindah adegan/lokasi/waktu (kosongkan \"\" jika adegan berlanjut), \"durationSec\" target 5 detik (rentang 5–8 detik, maks 8 detik), serta \"narration\" (1 kalimat narasi singkat siap dibacakan dalam bahasa Indonesian sesuai isi adegan), \"voiceEmotion\" (emosi vokal spesifik sesuai adegan), \"voicePace\" (\"lambat\"/\"normal\"/\"cepat\"), dan \"voicePauseCue\" (mis. \"jeda 0.5 detik\").\n4. Jika cerita hanya berfokus pada objek/produk tanpa manusia, buat 1 entri karakter yang mendeskripsikan objek/produk utama secara detail.",
+          "prompt": "Bahasa keluaran (judul, narasi/catatan transisi, dan prompt adegan): Indonesian\n\nJudul awal: Mochi Bangun\n\nCERITA DETAIL UTUH (hasil Penulis Cerita — setia pada masukan pengguna):\nPagi cerah menyinari rumah kayu hangat. Mochi si kucing oren muda menguap lebar di atas kasur krem, lalu berjalan pelan ke dapur menuju mangkuk keramik putih, hingga akhirnya melompat gembira saat Rina membawa ikan segar.\n\nADEGAN DETAIL PER FRAME (SATU-SATUNYA SUMBER ADEGAN FRAME — tepat 3 frame):\nFrame 1: Mochi menguap lebar saat baru bangun tidur di kasur krem di samping jendela kayu pagi hari.\nFrame 2: Mochi berjalan dengan empat kaki melangkah pelan di lantai ubin dapur menuju mangkuk keramik putih kosong.\nFrame 3: Mochi melompat senang ke udara saat Rina datang membawa sepiring ikan segar di dapur.\n\nSusun Buku karakter dan tepat 3 frame yang mempertahankan adegan detail masing-masing frame di atas secara utuh (siapa, aksi, bagaimana, di mana), lengkap dengan narasi dan arahan suara per frame."
+        },
+        {
+          "url": "/api/ai/deepinfra-text",
+          "method": "POST",
+          "model": "meta-llama/Meta-Llama-3.1-8B-Instruct-Turbo",
+          "agentId": "prompt_engineer",
+          "expectJson": true,
+          "requiredKeys": [
+            "imagePrompt"
+          ],
+          "systemInstruction": "Kamu adalah Prompt Engineer AI profesional untuk Storyboard visual.\nTugasmu: HANYA merender ADEGAN DETAIL FRAME INI apa adanya ke bentuk SATU prompt gambar final yang detail, visual, dan sinematik-spesifik untuk 1 frame saja (sekitar 60–115 kata dalam 3–5 kalimat deskriptif). BUKAN ringkasan satu kalimat dan BUKAN tempelan template label.\n\nADEGAN DETAIL EKSKLUSIF FRAME INI (SATU-SATUNYA SUMBER AKSI, POSE, TOKOH, EMOSI & FAKTA):\n\"Mochi menguap lebar saat baru bangun tidur di kasur krem kamar tidur pagi hari.\"\nNarasi & emosi frame ini: \"Matahari pagi membangunkan Mochi dari tidur nyenyaknya\"\n\nATURAN SATU MOMEN, SATU AKSI (WAJIB KERAS — JANGAN DILANGGAR):\n- KATA KERJA AKSI UTAMA WAJIB DI PALING DEPAN: Kata pertama–kedua prompt HARUS langsung menyebut karakter/subjek diikuti kata kerja aksi utama adegan (contoh persis pembuka: \"Mochi menguap ...\"). DILARANG keras membuka prompt dengan label \"Frame 1:\", deskripsi lokasi terlebih dahulu (\"kasur krem kamar tidur pagi hari.\", \"Di kasur krem kamar tidur pagi hari...\"), atau jenis shot kamera terlebih dahulu (\"Wide establishing shot...\", \"Medium shot...\", \"Close-up...\").\n- SATU MOMEN SAJA (DILARANG AKSI KEDUA): Frame ini menggambarkan HANYA satu momen aksi utama \"menguap\". SATU MOMEN BANGUN & MENGUAP: mulut terbuka lebar menguap, mata setengah terpejam mengantuk di atas alas tidur.\n- DILARANG KATA/POSE KONFLIK (TERMASUK DALAM KALIMAT NEGATIF): Jangan menulis kata kerja atau pose yang bertentangan dengan \"menguap\" seperti: berjalan, berlari, melompat, berdiri, jongkok, menatap, memandang, walking, running, jumping, standing, staring, atau frasa \"di depan mangkuk/piring/pintu\". JANGAN tulis kata-kata terlarang itu meskipun dalam bentuk sangkalan seperti \"bukan duduk\" atau \"tidak diam\" (karena model gambar tetap menggambar kata yang tertulis!).\n- OBJEK SEKUNDER HANYA DI LATAR JAUH: Pertahankan suasana tempat tidur/istirahat tanpa properti dapur atau aksi luar kamar.\n\nATURAN RENDER KETAT (DILARANG MENAMBAH FAKTA/AKSI BARU):\n- HANYA render isi adegan detail di atas dan ciri fisik di Buku Karakter ke bahasa visual (komposisi kamera, palet warna, pencahayaan, dan rasa gaya visual).\n- DILARANG KERAS menambah aksi baru, pose tambahan, tokoh baru, objek cerita baru, atau fakta cerita yang TIDAK ada di adegan detail frame ini (dan jangan pernah menyalin aksi/properti/emosi dari frame lain).\n- WAJIB menyebut kata kunci pembeda dari adegan ini secara nyata: menguap, lebar, baru, bangun, tidur, kasur, kamar, pagi, hari.\n\nWAJIB mencakup ke-6 unsur berikut secara menyatu dan konkret:\n1. Pembuka Aksi Utama, Karakter & Pose: WAJIB buka kalimat pertama langsung dengan \"Mochi menguap ...\" (TANPA awalan \"Frame X:\", tanpa nama lokasi dulu, tanpa label kamera dulu!). Render pose & gerak tubuh/kaki/tangan/ekor persis seperti yang tertulis pada adegan detail (tanpa menambah aksi kedua), ekspresi wajah sesuai emosi frame ini, serta sebutkan NAMA dan KATA CIRI FISIK KARAKTER PERSIS seperti di Buku Karakter (contoh: jika ciri menyebut warna \"oren\", WAJIB tulis kata \"oren\" persis — DILARANG menggantinya dengan \"jingga\", \"oranye\", \"cokelat\", atau menghilangkannya!).\n2. Kamera & Komposisi (setelah atau di dalam lanjutan kalimat, BUKAN di kata pertama prompt): sebut sudut/jarak kamera (Wide establishing shot), penempatan subjek di bingkai, serta kedalaman latar depan/tengah/belakang.\n3. Detail Latar & Properti Nyata: render detail ruangan/lingkungan KHUSUS yang tertulis atau langsung melekat pada adegan detail \"Mochi menguap lebar saat baru bangun tidur di kasur krem kamar tidur pagi hari.\" (acuan lokasi: kasur krem kamar tidur pagi hari) — jangan menciptakan benda/aksi cerita di luar adegan detail ini, dan objek tujuan sekunder (jika ada) hanya terlihat jauh di latar belakang agar tidak memicu pose diam!\n4. Warna & Palet: jelaskan palet warna dominan dan kontras warna antara karakter dengan latar.\n5. Pencahayaan: sebut sumber cahaya, arah datang cahaya, bayangan, dan suasana cahaya yang selaras dengan pencahayaan proyek (Cahaya matahari pagi lembut dari jendela).\n6. Gaya & Arah Preset: terapkan rasa visual gaya \"Cinematic Realism\" dan arah preset \"Film\" (Classic narrative cinema shot progression) ke dalam cara kamu mendeskripsikan gambar frame ini. DILARANG menyalin kalimat instruksi preset mentah-mentah seperti \"Preset direction (Film): Use classic...\", DILARANG menulis tag filler generik (\"masterpiece\", \"8k\", \"ultra-detailed\"), dan DILARANG meminta teks/tulisan/subtitle di dalam gambar.\n\nATURAN ANTI-PENGULANGAN: Jangan mengulang kalimat atau klausa yang sama. Setiap kalimat harus menambah detail visual baru dan tidak boleh mengulang deskripsi gerak, tatapan, atau benda yang sudah ditulis sebelumnya.\nFORMAT BALASAN: Balas HANYA dengan satu objek JSON valid {\"imagePrompt\": \"...\"} tanpa teks pengantar dan tanpa markdown code fence.\nTulis isi \"imagePrompt\" dalam bahasa Indonesian (pertahankan istilah shot kamera standar bila perlu dan pertahankan kata ciri karakter persis dari Buku Karakter).",
+          "prompt": "Render adegan detail Frame 1 dari 3 menjadi prompt gambar final (HANYA render adegan detail ini, DILARANG menambah aksi/pose/fakta di luar adegan detail):\n- PEMBUKA WAJIB KALIMAT PERTAMA: langsung mulai dengan \"Mochi menguap ...\" (JANGAN mulai dengan \"Frame 1:\", \"kasur krem kamar tidur pagi hari\", atau \"Wide establishing shot\")!\n- AKSI TUNGGAL EKSKLUSIF (SATU MOMEN SAJA): \"menguap\" — SATU MOMEN BANGUN & MENGUAP: mulut terbuka lebar menguap, mata setengah terpejam mengantuk di atas alas tidur.\n- KATA/POSE TERLARANG (jangan ditulis di mana pun, bahkan dalam kalimat larangan): berjalan, berlari, melompat, berdiri, jongkok, menatap, memandang, walking, running, jumping, standing, staring, di depan mangkuk/piring.\n- ADEGAN DETAIL SUMBER TUNGGAL FRAME INI: \"Mochi menguap lebar saat baru bangun tidur di kasur krem kamar tidur pagi hari.\"\n- Kata pembeda adegan yang WAJIB hadir: menguap, lebar, baru, bangun, tidur, kasur, kamar, pagi, hari\n- Konteks narasi/emosi frame ini: Matahari pagi membangunkan Mochi dari tidur nyenyaknya\n- Lokasi acuan frame ini: kasur krem kamar tidur pagi hari\n- Pencahayaan proyek: Cahaya matahari pagi lembut dari jendela\n- Sudut kamera (Sutradara — tulis setelah kalimat aksi): Wide establishing shot (tempo: lambat)\n- Fokus konsistensi lintas frame: pertahankan HANYA penampilan & warna karakter (Mochi (Oren, putih, coklat muda)) serta pencahayaan (Cahaya matahari pagi lembut dari jendela) — JANGAN mengulang aksi atau latar dari frame lain.\n- Gaya visual: Cinematic Realism (Cinematic realism movie frame, 35mm film grain, natural textures, no text or watermarks)\n- Preset arah: Film — Classic narrative cinema shot progression (Establish geography with wide/medium shots, move closer for emotion.)\n- Visual direction: Hangat pagi hari\n- Rasio aspek: 16:9\n- Karakter relevan:\n- Nama: Mochi | Warna ciri khas (WAJIB PERSIS): Oren, putih, coklat muda | Usia: Kucing muda | Wajah: Wajah kucing oren bermata bulat | Rambut/Bulu: Bulu oren pendek halus putih | Pakaian: Kalung merah kecil"
+        },
+        {
+          "url": "/api/ai/deepinfra-text",
+          "method": "POST",
+          "model": "meta-llama/Meta-Llama-3.1-8B-Instruct-Turbo",
+          "agentId": "prompt_engineer",
+          "expectJson": true,
+          "requiredKeys": [
+            "imagePrompt"
+          ],
+          "systemInstruction": "Kamu adalah Prompt Engineer AI profesional untuk Storyboard visual.\nTugasmu: HANYA merender ADEGAN DETAIL FRAME INI apa adanya ke bentuk SATU prompt gambar final yang detail, visual, dan sinematik-spesifik untuk 1 frame saja (sekitar 60–115 kata dalam 3–5 kalimat deskriptif). BUKAN ringkasan satu kalimat dan BUKAN tempelan template label.\n\nADEGAN DETAIL EKSKLUSIF FRAME INI (SATU-SATUNYA SUMBER AKSI, POSE, TOKOH, EMOSI & FAKTA):\n\"Mochi berjalan dengan empat kaki melangkah pelan di lantai ubin dapur menuju mangkuk keramik putih.\"\nNarasi & emosi frame ini: \"Perut keroncongan membuat Mochi langsung melangkah ke dapur\"\n\nATURAN SATU MOMEN, SATU AKSI (WAJIB KERAS — JANGAN DILANGGAR):\n- KATA KERJA AKSI UTAMA WAJIB DI PALING DEPAN: Kata pertama–kedua prompt HARUS langsung menyebut karakter/subjek diikuti kata kerja aksi utama adegan (contoh persis pembuka: \"Mochi berjalan ...\"). DILARANG keras membuka prompt dengan label \"Frame 2:\", deskripsi lokasi terlebih dahulu (\"lantai ubin dapur menuju mangkuk keramik.\", \"Di lantai ubin dapur menuju mangkuk keramik...\"), atau jenis shot kamera terlebih dahulu (\"Medium close-up...\", \"Medium shot...\", \"Close-up...\").\n- SATU MOMEN SAJA (DILARANG AKSI KEDUA): Frame ini menggambarkan HANYA satu momen aksi utama \"berjalan\". SATU MOMEN BERJALAN AKTIF: perkuat aksi berjalan di seluruh prompt — kaki-kaki sedang melangkah nyata dengan satu kaki terangkat di tengah langkah, kaki lainnya mendorong lantai, tubuh condong bergerak maju, posisi jelas di tengah perjalanan.\n- DILARANG KATA/POSE KONFLIK (TERMASUK DALAM KALIMAT NEGATIF): Jangan menulis kata kerja atau pose yang bertentangan dengan \"berjalan\" seperti: duduk, diam, berdiri, jongkok, berjongkok, tidur, tertidur, berbaring, terbaring, menguap, menatap, memandang, atau frasa \"di depan mangkuk/piring/pintu\". JANGAN tulis kata-kata terlarang itu meskipun dalam bentuk sangkalan seperti \"bukan duduk\" atau \"tidak diam\" (karena model gambar tetap menggambar kata yang tertulis!).\n- OBJEK SEKUNDER HANYA DI LATAR JAUH: Objek sekunder (seperti mangkuk kosong) HANYA boleh disebut sebagai latar jauh di kejauhan (contoh: 'mangkuk kosong terlihat di lantai dapur di kejauhan'), BUKAN objek yang berada di depan karakter atau dipandangi.\n\nATURAN RENDER KETAT (DILARANG MENAMBAH FAKTA/AKSI BARU):\n- HANYA render isi adegan detail di atas dan ciri fisik di Buku Karakter ke bahasa visual (komposisi kamera, palet warna, pencahayaan, dan rasa gaya visual).\n- DILARANG KERAS menambah aksi baru, pose tambahan, tokoh baru, objek cerita baru, atau fakta cerita yang TIDAK ada di adegan detail frame ini (dan jangan pernah menyalin aksi/properti/emosi dari frame lain).\n- WAJIB menyebut kata kunci pembeda dari adegan ini secara nyata: berjalan, empat, kaki, melangkah, pelan, lantai, ubin, dapur, mangkuk, keramik.\n\nWAJIB mencakup ke-6 unsur berikut secara menyatu dan konkret:\n1. Pembuka Aksi Utama, Karakter & Pose: WAJIB buka kalimat pertama langsung dengan \"Mochi berjalan ...\" (TANPA awalan \"Frame X:\", tanpa nama lokasi dulu, tanpa label kamera dulu!). Render pose & gerak tubuh/kaki/tangan/ekor persis seperti yang tertulis pada adegan detail (tanpa menambah aksi kedua), ekspresi wajah sesuai emosi frame ini, serta sebutkan NAMA dan KATA CIRI FISIK KARAKTER PERSIS seperti di Buku Karakter (contoh: jika ciri menyebut warna \"oren\", WAJIB tulis kata \"oren\" persis — DILARANG menggantinya dengan \"jingga\", \"oranye\", \"cokelat\", atau menghilangkannya!).\n2. Kamera & Komposisi (setelah atau di dalam lanjutan kalimat, BUKAN di kata pertama prompt): sebut sudut/jarak kamera (Medium close-up), penempatan subjek di bingkai, serta kedalaman latar depan/tengah/belakang.\n3. Detail Latar & Properti Nyata: render detail ruangan/lingkungan KHUSUS yang tertulis atau langsung melekat pada adegan detail \"Mochi berjalan dengan empat kaki melangkah pelan di lantai ubin dapur menuju mangkuk keramik putih.\" (acuan lokasi: lantai ubin dapur menuju mangkuk keramik) — jangan menciptakan benda/aksi cerita di luar adegan detail ini, dan objek tujuan sekunder (jika ada) hanya terlihat jauh di latar belakang agar tidak memicu pose diam!\n4. Warna & Palet: jelaskan palet warna dominan dan kontras warna antara karakter dengan latar.\n5. Pencahayaan: sebut sumber cahaya, arah datang cahaya, bayangan, dan suasana cahaya yang selaras dengan pencahayaan proyek (Cahaya matahari pagi lembut dari jendela).\n6. Gaya & Arah Preset: terapkan rasa visual gaya \"Cinematic Realism\" dan arah preset \"Film\" (Classic narrative cinema shot progression) ke dalam cara kamu mendeskripsikan gambar frame ini. DILARANG menyalin kalimat instruksi preset mentah-mentah seperti \"Preset direction (Film): Use classic...\", DILARANG menulis tag filler generik (\"masterpiece\", \"8k\", \"ultra-detailed\"), dan DILARANG meminta teks/tulisan/subtitle di dalam gambar.\n\nATURAN ANTI-PENGULANGAN: Jangan mengulang kalimat atau klausa yang sama. Setiap kalimat harus menambah detail visual baru dan tidak boleh mengulang deskripsi gerak, tatapan, atau benda yang sudah ditulis sebelumnya.\nFORMAT BALASAN: Balas HANYA dengan satu objek JSON valid {\"imagePrompt\": \"...\"} tanpa teks pengantar dan tanpa markdown code fence.\nTulis isi \"imagePrompt\" dalam bahasa Indonesian (pertahankan istilah shot kamera standar bila perlu dan pertahankan kata ciri karakter persis dari Buku Karakter).",
+          "prompt": "Render adegan detail Frame 2 dari 3 menjadi prompt gambar final (HANYA render adegan detail ini, DILARANG menambah aksi/pose/fakta di luar adegan detail):\n- PEMBUKA WAJIB KALIMAT PERTAMA: langsung mulai dengan \"Mochi berjalan ...\" (JANGAN mulai dengan \"Frame 2:\", \"lantai ubin dapur menuju mangkuk keramik\", atau \"Medium close-up\")!\n- AKSI TUNGGAL EKSKLUSIF (SATU MOMEN SAJA): \"berjalan\" — SATU MOMEN BERJALAN AKTIF: perkuat aksi berjalan di seluruh prompt — kaki-kaki sedang melangkah nyata dengan satu kaki terangkat di tengah langkah, kaki lainnya mendorong lantai, tubuh condong bergerak maju, posisi jelas di tengah perjalanan.\n- KATA/POSE TERLARANG (jangan ditulis di mana pun, bahkan dalam kalimat larangan): duduk, diam, berdiri, jongkok, berjongkok, tidur, tertidur, berbaring, terbaring, menguap, menatap, memandang, di depan mangkuk/piring.\n- ADEGAN DETAIL SUMBER TUNGGAL FRAME INI: \"Mochi berjalan dengan empat kaki melangkah pelan di lantai ubin dapur menuju mangkuk keramik putih.\"\n- Kata pembeda adegan yang WAJIB hadir: berjalan, empat, kaki, melangkah, pelan, lantai, ubin, dapur, mangkuk, keramik\n- Konteks narasi/emosi frame ini: Perut keroncongan membuat Mochi langsung melangkah ke dapur\n- Lokasi acuan frame ini: lantai ubin dapur menuju mangkuk keramik\n- Pencahayaan proyek: Cahaya matahari pagi lembut dari jendela\n- Sudut kamera (Sutradara — tulis setelah kalimat aksi): Medium close-up (tempo: lambat)\n- Fokus konsistensi lintas frame: pertahankan HANYA penampilan & warna karakter (Mochi (Oren, putih, coklat muda)) serta pencahayaan (Cahaya matahari pagi lembut dari jendela) — JANGAN mengulang aksi atau latar dari frame lain.\n- Gaya visual: Cinematic Realism (Cinematic realism movie frame, 35mm film grain, natural textures, no text or watermarks)\n- Preset arah: Film — Classic narrative cinema shot progression (Establish geography with wide/medium shots, move closer for emotion.)\n- Visual direction: Hangat pagi hari\n- Rasio aspek: 16:9\n- Karakter relevan:\n- Nama: Mochi | Warna ciri khas (WAJIB PERSIS): Oren, putih, coklat muda | Usia: Kucing muda | Wajah: Wajah kucing oren bermata bulat | Rambut/Bulu: Bulu oren pendek halus putih | Pakaian: Kalung merah kecil"
+        },
+        {
+          "url": "/api/ai/deepinfra-text",
+          "method": "POST",
+          "model": "meta-llama/Meta-Llama-3.1-8B-Instruct-Turbo",
+          "agentId": "prompt_engineer",
+          "expectJson": true,
+          "requiredKeys": [
+            "imagePrompt"
+          ],
+          "systemInstruction": "Kamu adalah Prompt Engineer AI profesional untuk Storyboard visual.\nTugasmu: HANYA merender ADEGAN DETAIL FRAME INI apa adanya ke bentuk SATU prompt gambar final yang detail, visual, dan sinematik-spesifik untuk 1 frame saja (sekitar 60–115 kata dalam 3–5 kalimat deskriptif). BUKAN ringkasan satu kalimat dan BUKAN tempelan template label.\n\nADEGAN DETAIL EKSKLUSIF FRAME INI (SATU-SATUNYA SUMBER AKSI, POSE, TOKOH, EMOSI & FAKTA):\n\"Mochi melompat senang ke udara saat Rina datang membawa sepiring ikan segar.\"\nNarasi & emosi frame ini: \"Wah, ikan segar akhirnya tiba untuk sarapan Mochi!\"\n\nATURAN SATU MOMEN, SATU AKSI (WAJIB KERAS — JANGAN DILANGGAR):\n- KATA KERJA AKSI UTAMA WAJIB DI PALING DEPAN: Kata pertama–kedua prompt HARUS langsung menyebut karakter/subjek diikuti kata kerja aksi utama adegan (contoh persis pembuka: \"Mochi melompat ...\"). DILARANG keras membuka prompt dengan label \"Frame 3:\", deskripsi lokasi terlebih dahulu (\"Dapur.\", \"Di Dapur...\"), atau jenis shot kamera terlebih dahulu (\"Low-angle medium shot...\", \"Medium shot...\", \"Close-up...\").\n- SATU MOMEN SAJA (DILARANG AKSI KEDUA): Frame ini menggambarkan HANYA satu momen aksi utama \"melompat\". SATU MOMEN LOMPATAN DI UDARA: kaki-kaki terangkat lepas dari lantai di tengah lompatan penuh energi, tubuh melengkung dinamis ke atas/depan, ekor mengayun seimbang — momen berada di udara saat melompat.\n- DILARANG KATA/POSE KONFLIK (TERMASUK DALAM KALIMAT NEGATIF): Jangan menulis kata kerja atau pose yang bertentangan dengan \"melompat\" seperti: duduk, diam, berdiri, jongkok, berjongkok, tidur, tertidur, berbaring, terbaring, menguap, menatap, memandang, atau frasa \"di depan mangkuk/piring/pintu\". JANGAN tulis kata-kata terlarang itu meskipun dalam bentuk sangkalan seperti \"bukan duduk\" atau \"tidak diam\" (karena model gambar tetap menggambar kata yang tertulis!).\n- OBJEK SEKUNDER HANYA DI LATAR JAUH: Jika ada objek/aktor lain (mis. pemilik atau ikan), tampilkan sebagai konteks ruang yang memicu lompatan di kejauhan/tepi bingkai tanpa membuat subjek utama duduk atau berdiri diam menatapnya.\n\nATURAN RENDER KETAT (DILARANG MENAMBAH FAKTA/AKSI BARU):\n- HANYA render isi adegan detail di atas dan ciri fisik di Buku Karakter ke bahasa visual (komposisi kamera, palet warna, pencahayaan, dan rasa gaya visual).\n- DILARANG KERAS menambah aksi baru, pose tambahan, tokoh baru, objek cerita baru, atau fakta cerita yang TIDAK ada di adegan detail frame ini (dan jangan pernah menyalin aksi/properti/emosi dari frame lain).\n- WAJIB menyebut kata kunci pembeda dari adegan ini secara nyata: melompat, senang, udara, datang, membawa, sepiring, ikan, segar.\n\nWAJIB mencakup ke-6 unsur berikut secara menyatu dan konkret:\n1. Pembuka Aksi Utama, Karakter & Pose: WAJIB buka kalimat pertama langsung dengan \"Mochi melompat ...\" (TANPA awalan \"Frame X:\", tanpa nama lokasi dulu, tanpa label kamera dulu!). Render pose & gerak tubuh/kaki/tangan/ekor persis seperti yang tertulis pada adegan detail (tanpa menambah aksi kedua), ekspresi wajah sesuai emosi frame ini, serta sebutkan NAMA dan KATA CIRI FISIK KARAKTER PERSIS seperti di Buku Karakter (contoh: jika ciri menyebut warna \"oren\", WAJIB tulis kata \"oren\" persis — DILARANG menggantinya dengan \"jingga\", \"oranye\", \"cokelat\", atau menghilangkannya!).\n2. Kamera & Komposisi (setelah atau di dalam lanjutan kalimat, BUKAN di kata pertama prompt): sebut sudut/jarak kamera (Low-angle medium shot), penempatan subjek di bingkai, serta kedalaman latar depan/tengah/belakang.\n3. Detail Latar & Properti Nyata: render detail ruangan/lingkungan KHUSUS yang tertulis atau langsung melekat pada adegan detail \"Mochi melompat senang ke udara saat Rina datang membawa sepiring ikan segar.\" (acuan lokasi: Dapur) — jangan menciptakan benda/aksi cerita di luar adegan detail ini, dan objek tujuan sekunder (jika ada) hanya terlihat jauh di latar belakang agar tidak memicu pose diam!\n4. Warna & Palet: jelaskan palet warna dominan dan kontras warna antara karakter dengan latar.\n5. Pencahayaan: sebut sumber cahaya, arah datang cahaya, bayangan, dan suasana cahaya yang selaras dengan pencahayaan proyek (Cahaya matahari pagi lembut dari jendela).\n6. Gaya & Arah Preset: terapkan rasa visual gaya \"Cinematic Realism\" dan arah preset \"Film\" (Classic narrative cinema shot progression) ke dalam cara kamu mendeskripsikan gambar frame ini. DILARANG menyalin kalimat instruksi preset mentah-mentah seperti \"Preset direction (Film): Use classic...\", DILARANG menulis tag filler generik (\"masterpiece\", \"8k\", \"ultra-detailed\"), dan DILARANG meminta teks/tulisan/subtitle di dalam gambar.\n\nATURAN ANTI-PENGULANGAN: Jangan mengulang kalimat atau klausa yang sama. Setiap kalimat harus menambah detail visual baru dan tidak boleh mengulang deskripsi gerak, tatapan, atau benda yang sudah ditulis sebelumnya.\nFORMAT BALASAN: Balas HANYA dengan satu objek JSON valid {\"imagePrompt\": \"...\"} tanpa teks pengantar dan tanpa markdown code fence.\nTulis isi \"imagePrompt\" dalam bahasa Indonesian (pertahankan istilah shot kamera standar bila perlu dan pertahankan kata ciri karakter persis dari Buku Karakter).",
+          "prompt": "Render adegan detail Frame 3 dari 3 menjadi prompt gambar final (HANYA render adegan detail ini, DILARANG menambah aksi/pose/fakta di luar adegan detail):\n- PEMBUKA WAJIB KALIMAT PERTAMA: langsung mulai dengan \"Mochi melompat ...\" (JANGAN mulai dengan \"Frame 3:\", \"Dapur\", atau \"Low-angle medium shot\")!\n- AKSI TUNGGAL EKSKLUSIF (SATU MOMEN SAJA): \"melompat\" — SATU MOMEN LOMPATAN DI UDARA: kaki-kaki terangkat lepas dari lantai di tengah lompatan penuh energi, tubuh melengkung dinamis ke atas/depan, ekor mengayun seimbang — momen berada di udara saat melompat.\n- KATA/POSE TERLARANG (jangan ditulis di mana pun, bahkan dalam kalimat larangan): duduk, diam, berdiri, jongkok, berjongkok, tidur, tertidur, berbaring, terbaring, menguap, menatap, memandang, di depan mangkuk/piring.\n- ADEGAN DETAIL SUMBER TUNGGAL FRAME INI: \"Mochi melompat senang ke udara saat Rina datang membawa sepiring ikan segar.\"\n- Kata pembeda adegan yang WAJIB hadir: melompat, senang, udara, datang, membawa, sepiring, ikan, segar\n- Konteks narasi/emosi frame ini: Wah, ikan segar akhirnya tiba untuk sarapan Mochi!\n- Lokasi acuan frame ini: Dapur\n- Pencahayaan proyek: Cahaya matahari pagi lembut dari jendela\n- Sudut kamera (Sutradara — tulis setelah kalimat aksi): Low-angle medium shot (tempo: cepat)\n- Fokus konsistensi lintas frame: pertahankan HANYA penampilan & warna karakter (Mochi (Oren, putih, coklat muda); Rina (Krem, hitam)) serta pencahayaan (Cahaya matahari pagi lembut dari jendela) — JANGAN mengulang aksi atau latar dari frame lain.\n- Gaya visual: Cinematic Realism (Cinematic realism movie frame, 35mm film grain, natural textures, no text or watermarks)\n- Preset arah: Film — Classic narrative cinema shot progression (Establish geography with wide/medium shots, move closer for emotion.)\n- Visual direction: Hangat pagi hari\n- Rasio aspek: 16:9\n- Karakter relevan:\n- Nama: Mochi | Warna ciri khas (WAJIB PERSIS): Oren, putih, coklat muda | Usia: Kucing muda | Wajah: Wajah kucing oren bermata bulat | Rambut/Bulu: Bulu oren pendek halus putih | Pakaian: Kalung merah kecil\n- Nama: Rina | Warna ciri khas (WAJIB PERSIS): Krem, hitam | Usia: Dewasa muda | Wajah: Wajah ramah tersenyum | Rambut/Bulu: Rambut hitam sebahu | Pakaian: Sweter krem santai"
+        }
+      ],
+      "result": {
+        "title": "Mochi Bangun",
+        "detailedStory": "Pagi cerah menyinari rumah kayu hangat. Mochi si kucing oren muda menguap lebar di atas kasur krem, lalu berjalan pelan ke dapur menuju mangkuk keramik putih, hingga akhirnya melompat gembira saat Rina membawa ikan segar.",
+        "bible": {
+          "title": "Mochi Bangun",
+          "location": "Rumah kayu hangat",
+          "characters": [
+            {
+              "id": "ch_<uuid-1>",
+              "name": "Mochi",
+              "face": "Wajah kucing oren bermata bulat",
+              "hair": "Bulu oren pendek halus putih",
+              "age": "Kucing muda",
+              "outfit": "Kalung merah kecil",
+              "signatureColors": "Oren, putih, coklat muda"
+            },
+            {
+              "id": "ch_<uuid-2>",
+              "name": "Rina",
+              "face": "Wajah ramah tersenyum",
+              "hair": "Rambut hitam sebahu",
+              "age": "Dewasa muda",
+              "outfit": "Sweter krem santai",
+              "signatureColors": "Krem, hitam"
+            }
+          ],
+          "sourceTool": "storyboard",
+          "updatedAt": "<timestamp>",
+          "lighting": "Cahaya matahari pagi lembut dari jendela"
+        },
+        "frames": [
+          {
+            "prompt": "Mochi menguap lebar saat baru bangun tidur di kasur krem kamar tidur pagi hari.",
+            "narration": "Matahari pagi membangunkan Mochi dari tidur nyenyaknya",
+            "location": "kasur krem kamar tidur pagi hari",
+            "cameraAngle": "Wide establishing shot",
+            "cameraMotion": "Slow push-in",
+            "tempo": "lambat",
+            "continuityNote": "",
+            "voiceDirection": {
+              "emotion": "hangat tenang",
+              "pace": "lambat",
+              "pauseCue": "jeda 0.5 detik",
+              "pitchHint": "hangat turun (-1 st)",
+              "rateMultiplier": 0.88,
+              "pauseSec": 0.5
+            },
+            "durationSec": 5,
+            "engineeredPrompt": "Mochi menguap lebar dengan mulut terbuka santai dan mata setengah terpejam mengantuk di atas kasur krem lembut di samping jendela kayu kamar tidur pagi hari, bulu oren pendek halus putih dan kalung merah kecil terlihat jelas diterpa cahaya matahari pagi lembut.",
+            "engineeredForScenePrompt": "Mochi menguap lebar saat baru bangun tidur di kasur krem kamar tidur pagi hari.",
+            "finalPrompt": "Mochi menguap lebar dengan mulut terbuka santai dan mata setengah terpejam mengantuk di atas kasur krem lembut di samping jendela kayu kamar tidur pagi hari, bulu oren pendek halus putih dan kalung merah kecil terlihat jelas diterpa cahaya matahari pagi lembut. Wide establishing shot. Style: Cinematic realism movie frame, 35mm film grain, natural textures, no text or watermarks. Aspect ratio: 16:9. Visual direction: Hangat pagi hari. Characters: Mochi (colors: Oren, putih, coklat muda, age Kucing muda, face: Wajah kucing oren bermata bulat, hair: Bulu oren pendek halus putih, outfit: Kalung merah kecil). Setting: kasur krem kamar tidur pagi hari. Lighting: Cahaya matahari pagi lembut dari jendela."
+          },
+          {
+            "prompt": "Mochi berjalan dengan empat kaki melangkah pelan di lantai ubin dapur menuju mangkuk keramik putih.",
+            "narration": "Perut keroncongan membuat Mochi langsung melangkah ke dapur",
+            "location": "lantai ubin dapur menuju mangkuk keramik",
+            "cameraAngle": "Medium close-up",
+            "cameraMotion": "Gentle tracking",
+            "tempo": "lambat",
+            "continuityNote": "Pindah lokasi ke dapur",
+            "voiceDirection": {
+              "emotion": "penasaran hangat",
+              "pace": "lambat",
+              "pauseCue": "jeda 0.3 detik",
+              "pitchHint": "rendah hangat (-1.5 st)",
+              "rateMultiplier": 0.85,
+              "pauseSec": 0.3
+            },
+            "durationSec": 5,
+            "engineeredPrompt": "Mochi berjalan melangkah pelan dengan empat kaki di lantai ubin dapur, satu kaki depan terangkat di tengah langkah dan tubuh kucing oren bergerak maju aktif dengan bulu oren pendek halus putih dan kalung merah kecil, sementara mangkuk keramik putih kosong terlihat di latar dapur.",
+            "engineeredForScenePrompt": "Mochi berjalan dengan empat kaki melangkah pelan di lantai ubin dapur menuju mangkuk keramik putih.",
+            "finalPrompt": "Mochi berjalan melangkah pelan dengan empat kaki di lantai ubin dapur, satu kaki depan terangkat di tengah langkah dan tubuh kucing oren bergerak maju aktif dengan bulu oren pendek halus putih dan kalung merah kecil, sementara mangkuk keramik putih kosong terlihat di latar dapur. Medium close-up. Style: Cinematic realism movie frame, 35mm film grain, natural textures, no text or watermarks. Aspect ratio: 16:9. Visual direction: Hangat pagi hari. Characters: Mochi (colors: Oren, putih, coklat muda, age Kucing muda, face: Wajah kucing oren bermata bulat, hair: Bulu oren pendek halus putih, outfit: Kalung merah kecil). Setting: lantai ubin dapur menuju mangkuk keramik. Lighting: Cahaya matahari pagi lembut dari jendela."
+          },
+          {
+            "prompt": "Mochi melompat senang ke udara saat Rina datang membawa sepiring ikan segar.",
+            "narration": "Wah, ikan segar akhirnya tiba untuk sarapan Mochi!",
+            "location": "Dapur",
+            "cameraAngle": "Low-angle medium shot",
+            "cameraMotion": "Quick tilt up",
+            "tempo": "cepat",
+            "continuityNote": "",
+            "voiceDirection": {
+              "emotion": "ceria antusias",
+              "pace": "cepat",
+              "pauseCue": "jeda 0.2 detik",
+              "pitchHint": "naik fokus (+1.5 st)",
+              "rateMultiplier": 1.14,
+              "pauseSec": 0.2
+            },
+            "durationSec": 5,
+            "engineeredPrompt": "Mochi melompat senang ke udara dengan tubuh kucing oren terangkat penuh semangat berbulu oren pendek halus putih dan kalung merah kecil di dapur saat Rina berambut hitam sebahu mengenakan sweter krem tersenyum membawa sepiring ikan segar di bawah cahaya matahari pagi lembut.",
+            "engineeredForScenePrompt": "Mochi melompat senang ke udara saat Rina datang membawa sepiring ikan segar.",
+            "finalPrompt": "Mochi melompat senang ke udara dengan tubuh kucing oren terangkat penuh semangat berbulu oren pendek halus putih dan kalung merah kecil di dapur saat Rina berambut hitam sebahu mengenakan sweter krem tersenyum membawa sepiring ikan segar di bawah cahaya matahari pagi lembut. Low-angle medium shot. Style: Cinematic realism movie frame, 35mm film grain, natural textures, no text or watermarks. Aspect ratio: 16:9. Visual direction: Hangat pagi hari. Characters: Mochi (colors: Oren, putih, coklat muda, age Kucing muda, face: Wajah kucing oren bermata bulat, hair: Bulu oren pendek halus putih, outfit: Kalung merah kecil); Rina (colors: Krem, hitam, age Dewasa muda, face: Wajah ramah tersenyum, hair: Rambut hitam sebahu, outfit: Sweter krem santai). Lighting: Cahaya matahari pagi lembut dari jendela."
+          }
+        ],
+        "criticReport": {
+          "checkedAt": "<timestamp>",
+          "passed": true,
+          "repairedOnce": false,
+          "issues": [],
+          "repairReasons": [],
+          "summary": "Lolos cek Kritikus: 3 item lengkap, konsisten, dan siap generate."
+        },
+        "textCallsUsed": 5,
+        "costSummary": {
+          "images": 5,
+          "tts": 0,
+          "videos": 0,
+          "textCalls": 5,
+          "totalCalls": 10,
+          "score": 6,
+          "label": "Perkiraan 5 gambar + 5 teks · skor biaya 6"
+        }
+      }
+    },
+    "storyboard_manual_en_anime_valid": {
+      "outcome": "success",
+      "requestCount": 4,
+      "requests": [
+        {
+          "url": "/api/ai/deepinfra-text",
+          "method": "POST",
+          "model": "meta-llama/Meta-Llama-3.1-8B-Instruct-Turbo",
+          "agentId": "penulis_cerita",
+          "expectJson": true,
+          "requiredKeys": [
+            "detailedStory",
+            "detailedScenes"
+          ],
+          "systemInstruction": "Kamu adalah Penulis Cerita AI untuk Storyboard.\nTUGAS UTAMA (TAHAP 1 — CERITA DETAIL DULU, BARU FRAME):\n1. Kembangkan masukan pengguna menjadi \"detailedStory\" (cerita detail yang utuh dan runtut) TERLEBIH DAHULU sebelum adegan frame disusun.\n2. Baru pecah cerita detail tersebut menjadi tepat 2 elemen \"detailedScenes[]\" yang akan menjadi SATU-SATUNYA SUMBER ADEGAN bagi frame.\n3. Setiap elemen \"detailedScenes[i]\" WAJIB ditulis lengkap dengan aksi eksplisit (SIAPA pelakunya dengan warna/ciri fisik persis dari input pengguna bila ada, BERBUAT APA sebagai SATU aksi utama tunggal di awal kalimat, BAGAIMANA gerakan tubuh/kaki/tangan/ekor/ekspresinya secara konkret, DI MANA lokasinya, serta objek/suasana sekitar). DILARANG menulis judul atau ringkasan 1 kalimat pendek seperti \"Kucing berjalan ke dapur\" — tulis lengkap misalnya: \"Mochi berjalan dengan empat kaki melangkah pelan menyusuri lantai menuju dapur, ekor terangkat seimbang, sementara mangkuk putih kosong terlihat di kejauhan lantai dapur.\"\n4. ATURAN SATU MOMEN, SATU AKSI PER ADEGAN: Setiap elemen \"detailedScenes[i]\" harus fokus pada SATU momen aksi tunggal saja (JANGAN menggabungkan dua pose bertentangan seperti berjalan sambil duduk atau diam menatap mangkuk).\n5. SETIA PADA MASUKAN PENGGUNA (DILARANG MENGARANG FAKTA BARU): Kembangkan kejelasan aksi, gerak tubuh, dan latar dari cerita pengguna apa adanya; bila pengguna sudah menulis cerita detail, pertahankan seluruh tokoh, warna ciri khas (mis. kata \"oren\" persis), lokasi, objek, dan urutan peristiwanya. DILARANG mengarang tokoh baru, plot baru, atau fakta cerita yang bertentangan dengan input pengguna. DILARANG menulis kata \"photorealistic\", \"photorealism\", \"realistic photo\", \"cinematic realism\", \"35mm film grain\", atau \"authentic textures\".\nBahasa cerita dan seluruh adegan detail: English.\n\nBuku Karakter & Lokasi Bersama (rujukan ciri tetap; pencahayaan ditentukan khusus proyek ini):\nJudul: Mochi Bangun\nLokasi tetap: Rumah kayu hangat\nKarakter:\n- Mochi: face=Wajah kucing oren bermata bulat besar, hair=Bulu oren pendek halus dengan bercak putih, age=Kucing muda, outfit=Kalung merah kecil, colors=Oren, putih, coklat muda\n",
+          "prompt": "Masukan adegan manual pengguna (pertahankan urutan & isi tiap frame persis, lengkapi gerak tubuh, siapa, bagaimana, di mana tanpa menambah kejadian baru di luar daftar):\nFrame 1: Mochi watches rain at the window\nFrame 2: Mochi stretches on the wooden floor\n\nBalas HANYA JSON {\"title\": \"...\", \"detailedStory\": \"...\", \"detailedScenes\": [2 adegan detail lengkap]}."
+        },
+        {
+          "url": "/api/ai/deepinfra-text",
+          "method": "POST",
+          "model": "meta-llama/Meta-Llama-3.1-8B-Instruct-Turbo",
+          "agentId": "penulis_cerita",
+          "expectJson": true,
+          "requiredKeys": [
+            "characters",
+            "frames"
+          ],
+          "systemInstruction": "Kamu adalah mesin agen kreatif terpadu (Penjaga Konsistensi, Sutradara, Pengarah Suara, Kritikus) untuk Storyboard.\nBuat \"Buku karakter\" detail (HANYA tokoh/objek yang benar-benar ada di cerita detail di bawah — DILARANG mengarang fakta atau karakter baru) dan tepat 2 frame berkesinambungan dari ADEGAN DETAIL yang sudah ditulis Penulis Cerita.\nGaya visual: Anime Illustration (2D anime illustration, clean line art, cel shading, no text or watermarks). Rasio: 16:9.\nBahasa proyek: English.\nPreset gaya (Storybook — Gentle illustrated beat pacing): Keep each frame clear and expressive. Mode Manual: urutan adegan dan isi cerita WAJIB mengikuti daftar adegan pengguna persis untuk masing-masing frame.\n\n\nBuku Karakter & Lokasi Bersama (rujukan ciri tetap; pencahayaan ditentukan khusus proyek ini):\nJudul: Mochi Bangun\nLokasi tetap: Rumah kayu hangat\nKarakter:\n- Mochi: face=Wajah kucing oren bermata bulat besar, hair=Bulu oren pendek halus dengan bercak putih, age=Kucing muda, outfit=Kalung merah kecil, colors=Oren, putih, coklat muda\n\nATURAN:\n1. Sumber Tunggal Adegan Frame: Adegan detail hasil Penulis Cerita adalah SATU-SATUNYA sumber isi cerita tiap frame. Di setiap \"frames[i].prompt\", pertahankan adegan detail Frame ke-(i+1) secara utuh lengkap (siapa, aksi utama, bagaimana geraknya, di mana) tanpa memendekkannya menjadi kalimat ringkas dan tanpa menambah fakta/aksi baru di luar cerita detail.\n2. Penjaga Konsistensi:\n   - Di Buku karakter (\"characters[]\"), salin PERSIS setiap warna dan ciri fisik dari cerita (contoh: jika cerita menyebut kucing \"oren\", tulis \"oren\" persis di \"signatureColors\" dan \"hair\" — DILARANG menggantinya dengan warna generik lain seperti \"coklat\" atau menghilangkannya!).\n   - WAJIB ulangi nama dan ciri kunci karakter dari Buku karakter di SETIAP \"frames[].prompt\" bila relevan.\n   - Tulis lokasi utama proyek (\"location\" ringkas), lokasi SPESIFIK tiap frame di \"frames[].location\" (WAJIB sesuai adegan frame itu sendiri — mis. jika Frame 2 di dapur, tulis dapur, JANGAN salin kamar dari Frame 1!), pencahayaan (\"lighting\" HANYA sumber/arah/nuansa cahaya — JANGAN ulang furnitur/properti ruangan di lighting), dan \"frames[].prompt\" tanpa kata pengisi generik (no masterpiece/8k/ultra-detailed), tanpa tag gaya/larangan (\"35mm film grain\", \"authentic textures\", \"no text or watermarks\"), serta tanpa arahan gerak kamera. Wajib tulis \"title\", \"continuityNote\" (catatan narasi/transisi), serta \"prompt\" setiap adegan dalam bahasa English. PENTING: karena gaya/karakter ini adalah ilustrasi/gambar datar/stickman, DILARANG menulis kata \"photorealistic\", \"photorealism\", \"realistic photo\", \"cinematic realism\", \"35mm film grain\", atau \"authentic textures\" di mana pun.\n3. Sutradara & Pengarah Suara: variasikan \"cameraAngle\" antar frame (Wide establishing shot, Medium shot, Medium close-up, Close-up shot, Low-angle) sesuai momen — jangan mengulang kamera yang sama terus-menerus. Isi \"cameraMotion\", \"tempo\" (\"lambat\" untuk suasana, \"sedang\", \"cepat\" untuk aksi), \"continuityNote\" HANYA saat pindah adegan/lokasi/waktu (kosongkan \"\" jika adegan berlanjut), \"durationSec\" target 5 detik (rentang 5–8 detik, maks 8 detik), serta \"narration\" (1 kalimat narasi singkat siap dibacakan dalam bahasa English sesuai isi adegan), \"voiceEmotion\" (emosi vokal spesifik sesuai adegan), \"voicePace\" (\"lambat\"/\"normal\"/\"cepat\"), dan \"voicePauseCue\" (mis. \"jeda 0.5 detik\").\n4. Jika cerita hanya berfokus pada objek/produk tanpa manusia, buat 1 entri karakter yang mendeskripsikan objek/produk utama secara detail.",
+          "prompt": "Bahasa keluaran (judul, narasi/catatan transisi, dan prompt adegan): English\n\nJudul awal: Mochi Rainy Window\n\nCERITA DETAIL UTUH (hasil Penulis Cerita — setia pada masukan pengguna):\nMochi the young orange cat watches rain droplets from the wooden window sill, then stretches happily inside the cozy room.\n\nADEGAN DETAIL PER FRAME (SATU-SATUNYA SUMBER ADEGAN FRAME — tepat 2 frame):\nFrame 1: Mochi watches raindrops fall outside by the wooden window.\nFrame 2: Mochi stretches both front paws forward on the warm wooden floor.\n\nSusun Buku karakter dan tepat 2 frame yang mempertahankan adegan detail masing-masing frame di atas secara utuh (siapa, aksi, bagaimana, di mana), lengkap dengan narasi dan arahan suara per frame."
+        },
+        {
+          "url": "/api/ai/deepinfra-text",
+          "method": "POST",
+          "model": "meta-llama/Meta-Llama-3.1-8B-Instruct-Turbo",
+          "agentId": "prompt_engineer",
+          "expectJson": true,
+          "requiredKeys": [
+            "imagePrompt"
+          ],
+          "systemInstruction": "Kamu adalah Prompt Engineer AI profesional untuk Storyboard visual.\nTugasmu: HANYA merender ADEGAN DETAIL FRAME INI apa adanya ke bentuk SATU prompt gambar final yang detail, visual, dan sinematik-spesifik untuk 1 frame saja (sekitar 60–115 kata dalam 3–5 kalimat deskriptif). BUKAN ringkasan satu kalimat dan BUKAN tempelan template label.\n\nADEGAN DETAIL EKSKLUSIF FRAME INI (SATU-SATUNYA SUMBER AKSI, POSE, TOKOH, EMOSI & FAKTA):\n\"Mochi watches raindrops fall outside by the wooden window.\"\nNarasi & emosi frame ini: \"Rain taps gently against the glass as Mochi watches\"\n\nATURAN SATU MOMEN, SATU AKSI:\n- Langsung buka kalimat pertama dengan nama karakter/subjek (Mochi) melakukan aksi utama adegan tanpa awalan \"Frame 1:\", nama lokasi dulu, atau jenis shot dulu.\n- Fokus pada SATU momen aksi utama saja tanpa mencampur dua pose yang bertentangan.\n\nATURAN RENDER KETAT (DILARANG MENAMBAH FAKTA/AKSI BARU):\n- HANYA render isi adegan detail di atas dan ciri fisik di Buku Karakter ke bahasa visual (komposisi kamera, palet warna, pencahayaan, dan rasa gaya visual).\n- DILARANG KERAS menambah aksi baru, pose tambahan, tokoh baru, objek cerita baru, atau fakta cerita yang TIDAK ada di adegan detail frame ini (dan jangan pernah menyalin aksi/properti/emosi dari frame lain).\n- WAJIB menyebut kata kunci pembeda dari adegan ini secara nyata: watches, raindrops, fall, outside, wooden, window.\n\nWAJIB mencakup ke-6 unsur berikut secara menyatu dan konkret:\n1. Pembuka Aksi Utama, Karakter & Pose: WAJIB buka kalimat pertama langsung dengan \"Mochi melakukan aksi utama adegan ...\" (TANPA awalan \"Frame X:\", tanpa nama lokasi dulu, tanpa label kamera dulu!). Render pose & gerak tubuh/kaki/tangan/ekor persis seperti yang tertulis pada adegan detail (tanpa menambah aksi kedua), ekspresi wajah sesuai emosi frame ini, serta sebutkan NAMA dan KATA CIRI FISIK KARAKTER PERSIS seperti di Buku Karakter (contoh: jika ciri menyebut warna \"oren\", WAJIB tulis kata \"oren\" persis — DILARANG menggantinya dengan \"jingga\", \"oranye\", \"cokelat\", atau menghilangkannya!).\n2. Kamera & Komposisi (setelah atau di dalam lanjutan kalimat, BUKAN di kata pertama prompt): sebut sudut/jarak kamera (Medium shot), penempatan subjek di bingkai, serta kedalaman latar depan/tengah/belakang.\n3. Detail Latar & Properti Nyata: render detail ruangan/lingkungan KHUSUS yang tertulis atau langsung melekat pada adegan detail \"Mochi watches raindrops fall outside by the wooden window.\" (acuan lokasi: Bedroom) — jangan menciptakan benda/aksi cerita di luar adegan detail ini, dan objek tujuan sekunder (jika ada) hanya terlihat jauh di latar belakang agar tidak memicu pose diam!\n4. Warna & Palet: jelaskan palet warna dominan dan kontras warna antara karakter dengan latar.\n5. Pencahayaan: sebut sumber cahaya, arah datang cahaya, bayangan, dan suasana cahaya yang selaras dengan pencahayaan proyek (Soft overcast daylight through window).\n6. Gaya & Arah Preset: terapkan rasa visual gaya \"Anime Illustration\" dan arah preset \"Storybook\" (Gentle illustrated beat pacing) ke dalam cara kamu mendeskripsikan gambar frame ini. DILARANG menyalin kalimat instruksi preset mentah-mentah seperti \"Preset direction (Film): Use classic...\", DILARANG menulis tag filler generik (\"masterpiece\", \"8k\", \"ultra-detailed\"), dan DILARANG meminta teks/tulisan/subtitle di dalam gambar. DILARANG keras menulis kata \"photorealistic\", \"photorealism\", \"realistic photo\", \"cinematic realism\", \"35mm film grain\", atau \"authentic textures\" karena gaya ini bukan foto nyata.\n\nATURAN ANTI-PENGULANGAN: Jangan mengulang kalimat atau klausa yang sama. Setiap kalimat harus menambah detail visual baru dan tidak boleh mengulang deskripsi gerak, tatapan, atau benda yang sudah ditulis sebelumnya.\nFORMAT BALASAN: Balas HANYA dengan satu objek JSON valid {\"imagePrompt\": \"...\"} tanpa teks pengantar dan tanpa markdown code fence.\nTulis isi \"imagePrompt\" dalam bahasa English (pertahankan istilah shot kamera standar bila perlu dan pertahankan kata ciri karakter persis dari Buku Karakter).",
+          "prompt": "Render adegan detail Frame 1 dari 2 menjadi prompt gambar final (HANYA render adegan detail ini, DILARANG menambah aksi/pose/fakta di luar adegan detail):\n- PEMBUKA WAJIB KALIMAT PERTAMA: langsung mulai dengan \"Mochi melakukan aksi utama adegan ...\" (JANGAN mulai dengan \"Frame 1:\", \"Bedroom\", atau \"Medium shot\")!\n- AKSI TUNGGAL EKSKLUSIF (SATU MOMEN SAJA): \"Mochi watches raindrops fall outside by the wooden window.\"\n\n- ADEGAN DETAIL SUMBER TUNGGAL FRAME INI: \"Mochi watches raindrops fall outside by the wooden window.\"\n- Kata pembeda adegan yang WAJIB hadir: watches, raindrops, fall, outside, wooden, window\n- Konteks narasi/emosi frame ini: Rain taps gently against the glass as Mochi watches\n- Lokasi acuan frame ini: Bedroom\n- Pencahayaan proyek: Soft overcast daylight through window\n- Sudut kamera (Sutradara — tulis setelah kalimat aksi): Medium shot (tempo: lambat)\n- Fokus konsistensi lintas frame: pertahankan HANYA penampilan & warna karakter (Mochi (Orange, white, light brown)) serta pencahayaan (Soft overcast daylight through window) — JANGAN mengulang aksi atau latar dari frame lain.\n- Gaya visual: Anime Illustration (2D anime illustration, clean line art, cel shading, no text or watermarks)\n- Preset arah: Storybook — Gentle illustrated beat pacing (Keep each frame clear and expressive.)\n- Visual direction: -\n- Rasio aspek: 16:9\n- Karakter relevan:\n- Nama: Mochi | Warna ciri khas (WAJIB PERSIS): Orange, white, light brown | Usia: Young cat | Wajah: Cute orange cat face with big round eyes | Rambut/Bulu: Short soft orange fur with white patches | Pakaian: Small red collar"
+        },
+        {
+          "url": "/api/ai/deepinfra-text",
+          "method": "POST",
+          "model": "meta-llama/Meta-Llama-3.1-8B-Instruct-Turbo",
+          "agentId": "prompt_engineer",
+          "expectJson": true,
+          "requiredKeys": [
+            "imagePrompt"
+          ],
+          "systemInstruction": "Kamu adalah Prompt Engineer AI profesional untuk Storyboard visual.\nTugasmu: HANYA merender ADEGAN DETAIL FRAME INI apa adanya ke bentuk SATU prompt gambar final yang detail, visual, dan sinematik-spesifik untuk 1 frame saja (sekitar 60–115 kata dalam 3–5 kalimat deskriptif). BUKAN ringkasan satu kalimat dan BUKAN tempelan template label.\n\nADEGAN DETAIL EKSKLUSIF FRAME INI (SATU-SATUNYA SUMBER AKSI, POSE, TOKOH, EMOSI & FAKTA):\n\"Mochi stretches both front paws forward on the warm wooden floor.\"\nNarasi & emosi frame ini: \"A big cozy stretch makes the rainy afternoon feel brighter\"\n\nATURAN SATU MOMEN, SATU AKSI:\n- Langsung buka kalimat pertama dengan nama karakter/subjek (Mochi) melakukan aksi utama adegan tanpa awalan \"Frame 2:\", nama lokasi dulu, atau jenis shot dulu.\n- Fokus pada SATU momen aksi utama saja tanpa mencampur dua pose yang bertentangan.\n\nATURAN RENDER KETAT (DILARANG MENAMBAH FAKTA/AKSI BARU):\n- HANYA render isi adegan detail di atas dan ciri fisik di Buku Karakter ke bahasa visual (komposisi kamera, palet warna, pencahayaan, dan rasa gaya visual).\n- DILARANG KERAS menambah aksi baru, pose tambahan, tokoh baru, objek cerita baru, atau fakta cerita yang TIDAK ada di adegan detail frame ini (dan jangan pernah menyalin aksi/properti/emosi dari frame lain).\n- WAJIB menyebut kata kunci pembeda dari adegan ini secara nyata: stretches, both, front, paws, forward, warm, wooden, floor.\n\nWAJIB mencakup ke-6 unsur berikut secara menyatu dan konkret:\n1. Pembuka Aksi Utama, Karakter & Pose: WAJIB buka kalimat pertama langsung dengan \"Mochi melakukan aksi utama adegan ...\" (TANPA awalan \"Frame X:\", tanpa nama lokasi dulu, tanpa label kamera dulu!). Render pose & gerak tubuh/kaki/tangan/ekor persis seperti yang tertulis pada adegan detail (tanpa menambah aksi kedua), ekspresi wajah sesuai emosi frame ini, serta sebutkan NAMA dan KATA CIRI FISIK KARAKTER PERSIS seperti di Buku Karakter (contoh: jika ciri menyebut warna \"oren\", WAJIB tulis kata \"oren\" persis — DILARANG menggantinya dengan \"jingga\", \"oranye\", \"cokelat\", atau menghilangkannya!).\n2. Kamera & Komposisi (setelah atau di dalam lanjutan kalimat, BUKAN di kata pertama prompt): sebut sudut/jarak kamera (Close-up shot), penempatan subjek di bingkai, serta kedalaman latar depan/tengah/belakang.\n3. Detail Latar & Properti Nyata: render detail ruangan/lingkungan KHUSUS yang tertulis atau langsung melekat pada adegan detail \"Mochi stretches both front paws forward on the warm wooden floor.\" (acuan lokasi: Living room) — jangan menciptakan benda/aksi cerita di luar adegan detail ini, dan objek tujuan sekunder (jika ada) hanya terlihat jauh di latar belakang agar tidak memicu pose diam!\n4. Warna & Palet: jelaskan palet warna dominan dan kontras warna antara karakter dengan latar.\n5. Pencahayaan: sebut sumber cahaya, arah datang cahaya, bayangan, dan suasana cahaya yang selaras dengan pencahayaan proyek (Soft overcast daylight through window).\n6. Gaya & Arah Preset: terapkan rasa visual gaya \"Anime Illustration\" dan arah preset \"Storybook\" (Gentle illustrated beat pacing) ke dalam cara kamu mendeskripsikan gambar frame ini. DILARANG menyalin kalimat instruksi preset mentah-mentah seperti \"Preset direction (Film): Use classic...\", DILARANG menulis tag filler generik (\"masterpiece\", \"8k\", \"ultra-detailed\"), dan DILARANG meminta teks/tulisan/subtitle di dalam gambar. DILARANG keras menulis kata \"photorealistic\", \"photorealism\", \"realistic photo\", \"cinematic realism\", \"35mm film grain\", atau \"authentic textures\" karena gaya ini bukan foto nyata.\n\nATURAN ANTI-PENGULANGAN: Jangan mengulang kalimat atau klausa yang sama. Setiap kalimat harus menambah detail visual baru dan tidak boleh mengulang deskripsi gerak, tatapan, atau benda yang sudah ditulis sebelumnya.\nFORMAT BALASAN: Balas HANYA dengan satu objek JSON valid {\"imagePrompt\": \"...\"} tanpa teks pengantar dan tanpa markdown code fence.\nTulis isi \"imagePrompt\" dalam bahasa English (pertahankan istilah shot kamera standar bila perlu dan pertahankan kata ciri karakter persis dari Buku Karakter).",
+          "prompt": "Render adegan detail Frame 2 dari 2 menjadi prompt gambar final (HANYA render adegan detail ini, DILARANG menambah aksi/pose/fakta di luar adegan detail):\n- PEMBUKA WAJIB KALIMAT PERTAMA: langsung mulai dengan \"Mochi melakukan aksi utama adegan ...\" (JANGAN mulai dengan \"Frame 2:\", \"Living room\", atau \"Close-up shot\")!\n- AKSI TUNGGAL EKSKLUSIF (SATU MOMEN SAJA): \"Mochi stretches both front paws forward on the warm wooden floor.\"\n\n- ADEGAN DETAIL SUMBER TUNGGAL FRAME INI: \"Mochi stretches both front paws forward on the warm wooden floor.\"\n- Kata pembeda adegan yang WAJIB hadir: stretches, both, front, paws, forward, warm, wooden, floor\n- Konteks narasi/emosi frame ini: A big cozy stretch makes the rainy afternoon feel brighter\n- Lokasi acuan frame ini: Living room\n- Pencahayaan proyek: Soft overcast daylight through window\n- Sudut kamera (Sutradara — tulis setelah kalimat aksi): Close-up shot (tempo: sedang)\n- Fokus konsistensi lintas frame: pertahankan HANYA penampilan & warna karakter (Mochi (Orange, white, light brown)) serta pencahayaan (Soft overcast daylight through window) — JANGAN mengulang aksi atau latar dari frame lain.\n- Gaya visual: Anime Illustration (2D anime illustration, clean line art, cel shading, no text or watermarks)\n- Preset arah: Storybook — Gentle illustrated beat pacing (Keep each frame clear and expressive.)\n- Visual direction: -\n- Rasio aspek: 16:9\n- Karakter relevan:\n- Nama: Mochi | Warna ciri khas (WAJIB PERSIS): Orange, white, light brown | Usia: Young cat | Wajah: Cute orange cat face with big round eyes | Rambut/Bulu: Short soft orange fur with white patches | Pakaian: Small red collar"
+        }
+      ],
+      "result": {
+        "title": "Mochi Rainy Window",
+        "detailedStory": "Mochi the young orange cat watches rain droplets from the wooden window sill, then stretches happily inside the cozy room.",
+        "bible": {
+          "title": "Mochi Rainy Window",
+          "location": "Cozy wooden house",
+          "characters": [
+            {
+              "id": "ch_<uuid-1>",
+              "name": "Mochi",
+              "face": "Cute orange cat face with big round eyes",
+              "hair": "Short soft orange fur with white patches",
+              "age": "Young cat",
+              "outfit": "Small red collar",
+              "signatureColors": "Orange, white, light brown"
+            }
+          ],
+          "sourceTool": "storyboard",
+          "updatedAt": "<timestamp>",
+          "lighting": "Soft overcast daylight through window"
+        },
+        "frames": [
+          {
+            "prompt": "Mochi watches raindrops fall outside by the wooden window.",
+            "narration": "Rain taps gently against the glass as Mochi watches",
+            "location": "Bedroom",
+            "cameraAngle": "Medium shot",
+            "cameraMotion": "Static",
+            "tempo": "lambat",
+            "continuityNote": "",
+            "voiceDirection": {
+              "emotion": "calm gentle",
+              "pace": "lambat",
+              "pauseCue": "0.5s pause",
+              "pitchHint": "hangat turun (-1 st)",
+              "rateMultiplier": 0.88,
+              "pauseSec": 0.5
+            },
+            "durationSec": 6,
+            "engineeredPrompt": "Mochi watches raindrops fall outside the wooden window sill in 2D anime illustration style, young orange cat with short soft orange fur with white patches, big round eyes, and small red collar illuminated by soft overcast daylight.",
+            "engineeredForScenePrompt": "Mochi watches raindrops fall outside by the wooden window.",
+            "finalPrompt": "Mochi watches raindrops fall outside the wooden window sill in 2D anime illustration style, young orange cat with short soft orange fur with white patches, big round eyes, and small red collar illuminated by soft overcast daylight. Medium shot. Style: clean line art, cel shading, no text or watermarks. Aspect ratio: 16:9. Characters: Mochi (colors: Orange, white, light brown, age Young cat, face: Cute orange cat face with big round eyes, hair: Short soft orange fur with white patches, outfit: Small red collar). Setting: Bedroom."
+          },
+          {
+            "prompt": "Mochi stretches both front paws forward on the warm wooden floor.",
+            "narration": "A big cozy stretch makes the rainy afternoon feel brighter",
+            "location": "Living room",
+            "cameraAngle": "Close-up shot",
+            "cameraMotion": "Slow pan",
+            "tempo": "sedang",
+            "continuityNote": "",
+            "voiceDirection": {
+              "emotion": "warm cozy",
+              "pace": "normal",
+              "pauseCue": "0.3s pause",
+              "pitchHint": "netral mantap (0 st)",
+              "rateMultiplier": 1,
+              "pauseSec": 0.3
+            },
+            "durationSec": 5,
+            "engineeredPrompt": "Mochi stretches both front paws forward across the warm wooden floor of the cozy living room in 2D anime illustration style, orange cat with short soft orange fur with white patches, big round eyes, and small red collar under soft overcast daylight.",
+            "engineeredForScenePrompt": "Mochi stretches both front paws forward on the warm wooden floor.",
+            "finalPrompt": "Mochi stretches both front paws forward across the warm wooden floor of the cozy living room in 2D anime illustration style, orange cat with short soft orange fur with white patches, big round eyes, and small red collar under soft overcast daylight. Close-up shot. Style: clean line art, cel shading, no text or watermarks. Aspect ratio: 16:9. Characters: Mochi (colors: Orange, white, light brown, age Young cat, face: Cute orange cat face with big round eyes, hair: Short soft orange fur with white patches, outfit: Small red collar)."
+          }
+        ],
+        "criticReport": {
+          "checkedAt": "<timestamp>",
+          "passed": true,
+          "repairedOnce": false,
+          "issues": [],
+          "repairReasons": [],
+          "summary": "Lolos cek Kritikus: 2 item lengkap, konsisten, dan siap generate."
+        },
+        "textCallsUsed": 4,
+        "costSummary": {
+          "images": 3,
+          "tts": 0,
+          "videos": 0,
+          "textCalls": 4,
+          "totalCalls": 7,
+          "score": 3.8,
+          "label": "Perkiraan 3 gambar + 4 teks · skor biaya 3,8"
+        }
+      }
+    },
+    "storyboard_fetch_fail": {
+      "outcome": "error",
+      "requestCount": 1,
+      "requests": [
+        {
+          "url": "/api/ai/deepinfra-text",
+          "method": "POST",
+          "model": "meta-llama/Meta-Llama-3.1-8B-Instruct-Turbo",
+          "agentId": "penulis_cerita",
+          "expectJson": true,
+          "requiredKeys": [
+            "detailedStory",
+            "detailedScenes"
+          ],
+          "systemInstruction": "Kamu adalah Penulis Cerita AI untuk Storyboard.\nTUGAS UTAMA (TAHAP 1 — CERITA DETAIL DULU, BARU FRAME):\n1. Kembangkan masukan pengguna menjadi \"detailedStory\" (cerita detail yang utuh dan runtut) TERLEBIH DAHULU sebelum adegan frame disusun.\n2. Baru pecah cerita detail tersebut menjadi tepat 2 elemen \"detailedScenes[]\" yang akan menjadi SATU-SATUNYA SUMBER ADEGAN bagi frame.\n3. Setiap elemen \"detailedScenes[i]\" WAJIB ditulis lengkap dengan aksi eksplisit (SIAPA pelakunya dengan warna/ciri fisik persis dari input pengguna bila ada, BERBUAT APA sebagai SATU aksi utama tunggal di awal kalimat, BAGAIMANA gerakan tubuh/kaki/tangan/ekor/ekspresinya secara konkret, DI MANA lokasinya, serta objek/suasana sekitar). DILARANG menulis judul atau ringkasan 1 kalimat pendek seperti \"Kucing berjalan ke dapur\" — tulis lengkap misalnya: \"Mochi berjalan dengan empat kaki melangkah pelan menyusuri lantai menuju dapur, ekor terangkat seimbang, sementara mangkuk putih kosong terlihat di kejauhan lantai dapur.\"\n4. ATURAN SATU MOMEN, SATU AKSI PER ADEGAN: Setiap elemen \"detailedScenes[i]\" harus fokus pada SATU momen aksi tunggal saja (JANGAN menggabungkan dua pose bertentangan seperti berjalan sambil duduk atau diam menatap mangkuk).\n5. SETIA PADA MASUKAN PENGGUNA (DILARANG MENGARANG FAKTA BARU): Kembangkan kejelasan aksi, gerak tubuh, dan latar dari cerita pengguna apa adanya; bila pengguna sudah menulis cerita detail, pertahankan seluruh tokoh, warna ciri khas (mis. kata \"oren\" persis), lokasi, objek, dan urutan peristiwanya. DILARANG mengarang tokoh baru, plot baru, atau fakta cerita yang bertentangan dengan input pengguna.\nBahasa cerita dan seluruh adegan detail: Indonesian.\n",
+          "prompt": "Masukan cerita pengguna (kembangkan menjadi cerita detail terlebih dahulu lalu pecah menjadi tepat 2 adegan detail):\nKucing oren berlari di taman pagi.\n\nBalas HANYA JSON {\"title\": \"...\", \"detailedStory\": \"...\", \"detailedScenes\": [2 adegan detail lengkap]}."
+        }
+      ],
+      "error": {
+        "name": "AiApiError",
+        "message": "Internal stub failure",
+        "code": "STUB_500",
+        "status": 500,
+        "agentId": "penulis_cerita"
+      }
+    },
+    "comic_idea_id_valid": {
+      "outcome": "success",
+      "requestCount": 1,
+      "requests": [
+        {
+          "url": "/api/ai/deepinfra-text",
+          "method": "POST",
+          "model": "meta-llama/Meta-Llama-3.1-8B-Instruct-Turbo",
+          "agentId": "penulis_cerita",
+          "expectJson": true,
+          "requiredKeys": [
+            "characters",
+            "pages"
+          ],
+          "systemInstruction": "Kamu adalah mesin agen terpadu (Penulis Cerita, Penjaga Konsistensi, Sutradara, Prompt Engineer Komik) untuk Komik & Webtoon.\nBuat rencana bab komik tepat 1 halaman dengan gaya \"Full-Color Manga\" (Full-color Japanese manga illustration, crisp ink lines, vibrant cel shading, no speech bubbles, no text), format 3:4.\nBahasa dialog, narasi, dan judul bab: Indonesian.\n\n\nATURAN WAJIB:\n1. Penulis Cerita: Panel 1 langsung buka dengan hook visual/konflik kuat tanpa kalimat bertele-tele. DILARANG mengarang fakta baru atau menambah karakter yang tidak ada di ide/naskah pengguna.\n2. Penjaga Konsistensi: buat \"characters\" hanya untuk tokoh dari masukan pengguna (wajah, rambut, usia, pakaian, warna ciri dalam Bahasa Inggris), \"location\" ringkas, dan \"lighting\" khusus sumber/nuansa cahaya (tanpa mengulang furnitur).\n3. Untuk setiap halaman, pilih \"layoutId\" persis dari: grid-3 (3 panels), grid-2 (2 panels), dan jumlah \"panels\" WAJIB persis sama dengan layoutId.\n4. Untuk setiap panel:\n   - \"imagePrompt\": visual Bahasa Inggris yang padat (aksi, latar), tanpa kata pengisi generik (no masterpiece/8k), tanpa kata \"photorealistic\", dan tanpa balon kata/teks.\n   - \"poseAndExpression\": pose tubuh dan ekspresi wajah karakter dalam Bahasa Inggris.\n   - \"cameraAngle\": variasikan sudut kamera antar panel berurutan (Wide establishing shot, Medium shot, Close-up shot, Over-the-shoulder, Low-angle) sesuai momen.\n   - \"tempo\": \"lambat\" (suasana), \"sedang\", atau \"cepat\" (aksi).\n   - \"dialogs\": 0-3 dialog ringkas (WAJIB <= 12 kata per dialog) dengan \"speaker\", \"text\" (dalam Indonesian), dan \"type\" (\"speech\" | \"thought\" | \"narration\").\n   - \"sfxText\": opsional efek suara singkat.",
+          "prompt": "Ide cerita komik (1 halaman):\nMochi kucing oren terbangun mencium bau ikan, berjalan ke dapur, lalu melompat senang saat sarapan tiba."
+        }
+      ],
+      "result": {
+        "title": "Misi Sarapan Mochi",
+        "bible": {
+          "title": "Misi Sarapan Mochi",
+          "location": "Warm wooden kitchen",
+          "characters": [
+            {
+              "id": "ch_<uuid-1>",
+              "name": "Mochi",
+              "face": "Orange cat face with wide expressive eyes",
+              "hair": "Short soft orange and white fur",
+              "age": "Young cat",
+              "outfit": "Small red collar",
+              "signatureColors": "Orange, white"
+            }
+          ],
+          "sourceTool": "comic",
+          "updatedAt": "<timestamp>",
+          "lighting": "Soft morning window light"
+        },
+        "pages": [
+          {
+            "layoutId": "grid-3",
+            "panels": [
+              {
+                "imagePrompt": "Mochi opening wide eyes on a cream bed in a cozy bedroom",
+                "cameraAngle": "Wide establishing shot",
+                "tempo": "lambat",
+                "poseAndExpression": "Wide-eyed waking up expression",
+                "dialogs": [
+                  {
+                    "speaker": "Mochi",
+                    "text": "Bau ikan goreng dari dapur!",
+                    "type": "thought"
+                  }
+                ],
+                "sfxText": "SNIFF"
+              },
+              {
+                "imagePrompt": "Mochi walking briskly across kitchen tiles toward an empty white bowl",
+                "cameraAngle": "Medium shot",
+                "tempo": "sedang",
+                "poseAndExpression": "Eager stepping pose, ears perked",
+                "dialogs": [
+                  {
+                    "speaker": "Mochi",
+                    "text": "Kok mangkukku masih kosong banget ya?",
+                    "type": "speech"
+                  }
+                ],
+                "sfxText": "TAP TAP"
+              },
+              {
+                "imagePrompt": "Mochi leaping joyfully toward a plate of grilled fish on a wooden table",
+                "cameraAngle": "Low-angle medium shot",
+                "tempo": "cepat",
+                "poseAndExpression": "High joyful leap, sparkling eyes",
+                "dialogs": [
+                  {
+                    "speaker": "Mochi",
+                    "text": "Wah ini dia sarapan ikan segar yang paling kutunggu setiap pagi hari",
+                    "type": "speech"
+                  }
+                ],
+                "sfxText": "BOING"
+              }
+            ]
+          }
+        ],
+        "criticReport": {
+          "checkedAt": "<timestamp>",
+          "passed": true,
+          "repairedOnce": true,
+          "issues": [],
+          "repairReasons": [
+            "Penulis Cerita & Kritikus meringkas 1 balon dialog agar memenuhi batas ≤ 12 kata."
+          ],
+          "summary": "Lolos cek Kritikus setelah 1 penyesuaian."
+        },
+        "costSummary": {
+          "images": 4,
+          "tts": 0,
+          "videos": 0,
+          "textCalls": 0,
+          "totalCalls": 4,
+          "score": 4,
+          "label": "Perkiraan 4 gambar · skor biaya 4"
+        }
+      }
+    },
+    "comic_script_auto_webtoon_valid": {
+      "outcome": "success",
+      "requestCount": 1,
+      "requests": [
+        {
+          "url": "/api/ai/deepinfra-text",
+          "method": "POST",
+          "model": "meta-llama/Meta-Llama-3.1-8B-Instruct-Turbo",
+          "agentId": "penulis_cerita",
+          "expectJson": true,
+          "requiredKeys": [
+            "characters",
+            "pages"
+          ],
+          "systemInstruction": "Kamu adalah mesin agen terpadu (Penulis Cerita, Penjaga Konsistensi, Sutradara, Prompt Engineer Komik) untuk Komik & Webtoon.\nBuat rencana bab komik tepat 1 halaman dengan gaya \"Webtoon\" (2D webtoon digital illustration, smooth line art, soft cel shading, no text), format 9:16.\nDeteksi otomatis bahasa dari ide/naskah pengguna dan gunakan bahasa tersebut untuk dialog, narasi, serta judul bab.\n\n\nBuku Karakter & Lokasi Bersama (rujukan ciri tetap; pencahayaan ditentukan khusus proyek ini):\nJudul: Mochi Bangun\nLokasi tetap: Rumah kayu hangat\nKarakter:\n- Mochi: face=Wajah kucing oren bermata bulat besar, hair=Bulu oren pendek halus dengan bercak putih, age=Kucing muda, outfit=Kalung merah kecil, colors=Oren, putih, coklat muda\n\nATURAN WAJIB:\n1. Penulis Cerita: Panel 1 langsung buka dengan hook visual/konflik kuat tanpa kalimat bertele-tele. DILARANG mengarang fakta baru atau menambah karakter yang tidak ada di ide/naskah pengguna.\n2. Penjaga Konsistensi: buat \"characters\" hanya untuk tokoh dari masukan pengguna (wajah, rambut, usia, pakaian, warna ciri dalam Bahasa Inggris), \"location\" ringkas, dan \"lighting\" khusus sumber/nuansa cahaya (tanpa mengulang furnitur).\n3. Untuk setiap halaman, pilih \"layoutId\" persis dari: grid-2 (2 panels), dan jumlah \"panels\" WAJIB persis sama dengan layoutId.\n4. Untuk setiap panel:\n   - \"imagePrompt\": visual Bahasa Inggris yang padat (aksi, latar), tanpa kata pengisi generik (no masterpiece/8k), tanpa kata \"photorealistic\", dan tanpa balon kata/teks.\n   - \"poseAndExpression\": pose tubuh dan ekspresi wajah karakter dalam Bahasa Inggris.\n   - \"cameraAngle\": variasikan sudut kamera antar panel berurutan (Wide establishing shot, Medium shot, Close-up shot, Over-the-shoulder, Low-angle) sesuai momen.\n   - \"tempo\": \"lambat\" (suasana), \"sedang\", atau \"cepat\" (aksi).\n   - \"dialogs\": 0-3 dialog ringkas (WAJIB <= 12 kata per dialog) dengan \"speaker\", \"text\" (dalam bahasa sesuai naskah pengguna), dan \"type\" (\"speech\" | \"thought\" | \"narration\").\n   - \"sfxText\": opsional efek suara singkat.",
+          "prompt": "Naskah cerita komik (1 halaman):\nPage 1: Mochi peeks over the cafe counter asking for snacks, then trots outside with a parcel."
+        }
+      ],
+      "result": {
+        "title": "Morning Tea",
+        "bible": {
+          "title": "Morning Tea",
+          "location": "Small cozy cafe",
+          "characters": [
+            {
+              "id": "ch_<uuid-1>",
+              "name": "Mochi",
+              "face": "Orange cat face with curious eyes",
+              "hair": "Short soft orange and white fur",
+              "age": "Young cat",
+              "outfit": "Small red collar",
+              "signatureColors": "Orange, white, light brown"
+            }
+          ],
+          "sourceTool": "comic",
+          "updatedAt": "<timestamp>",
+          "lighting": "Warm golden morning light"
+        },
+        "pages": [
+          {
+            "layoutId": "grid-2",
+            "panels": [
+              {
+                "imagePrompt": "Mochi peeking over a wooden cafe counter",
+                "cameraAngle": "Medium close-up",
+                "tempo": "sedang",
+                "poseAndExpression": "Curious ears forward",
+                "dialogs": [
+                  {
+                    "speaker": "Mochi",
+                    "text": "Any fresh snacks left?",
+                    "type": "speech"
+                  }
+                ],
+                "sfxText": ""
+              },
+              {
+                "imagePrompt": "Mochi happily carrying a tiny cookie parcel outside the cafe door",
+                "cameraAngle": "Wide shot",
+                "tempo": "cepat",
+                "poseAndExpression": "Proud trotting walk",
+                "dialogs": [
+                  {
+                    "speaker": "Narator",
+                    "text": "Morning mission accomplished!",
+                    "type": "narration"
+                  }
+                ],
+                "sfxText": ""
+              }
+            ]
+          }
+        ],
+        "criticReport": {
+          "checkedAt": "<timestamp>",
+          "passed": true,
+          "repairedOnce": true,
+          "issues": [],
+          "repairReasons": [
+            "Prompt Engineer & Kritikus membersihkan instruksi teks terlarang pada 1 panel komik."
+          ],
+          "summary": "Lolos cek Kritikus setelah 1 penyesuaian."
+        },
+        "costSummary": {
+          "images": 3,
+          "tts": 0,
+          "videos": 0,
+          "textCalls": 0,
+          "totalCalls": 3,
+          "score": 3,
+          "label": "Perkiraan 3 gambar · skor biaya 3"
+        }
+      }
+    },
+    "comic_fetch_fail": {
+      "outcome": "error",
+      "requestCount": 1,
+      "requests": [
+        {
+          "url": "/api/ai/deepinfra-text",
+          "method": "POST",
+          "model": "meta-llama/Meta-Llama-3.1-8B-Instruct-Turbo",
+          "agentId": "penulis_cerita",
+          "expectJson": true,
+          "requiredKeys": [
+            "characters",
+            "pages"
+          ],
+          "systemInstruction": "Kamu adalah mesin agen terpadu (Penulis Cerita, Penjaga Konsistensi, Sutradara, Prompt Engineer Komik) untuk Komik & Webtoon.\nBuat rencana bab komik tepat 1 halaman dengan gaya \"Comic Book\" (2D comic book illustration, bold ink lines, no speech bubbles), format 3:4.\nBahasa dialog, narasi, dan judul bab: Indonesian.\n\n\nATURAN WAJIB:\n1. Penulis Cerita: Panel 1 langsung buka dengan hook visual/konflik kuat tanpa kalimat bertele-tele. DILARANG mengarang fakta baru atau menambah karakter yang tidak ada di ide/naskah pengguna.\n2. Penjaga Konsistensi: buat \"characters\" hanya untuk tokoh dari masukan pengguna (wajah, rambut, usia, pakaian, warna ciri dalam Bahasa Inggris), \"location\" ringkas, dan \"lighting\" khusus sumber/nuansa cahaya (tanpa mengulang furnitur).\n3. Untuk setiap halaman, pilih \"layoutId\" persis dari: grid-2 (2 panels), dan jumlah \"panels\" WAJIB persis sama dengan layoutId.\n4. Untuk setiap panel:\n   - \"imagePrompt\": visual Bahasa Inggris yang padat (aksi, latar), tanpa kata pengisi generik (no masterpiece/8k), tanpa kata \"photorealistic\", dan tanpa balon kata/teks.\n   - \"poseAndExpression\": pose tubuh dan ekspresi wajah karakter dalam Bahasa Inggris.\n   - \"cameraAngle\": variasikan sudut kamera antar panel berurutan (Wide establishing shot, Medium shot, Close-up shot, Over-the-shoulder, Low-angle) sesuai momen.\n   - \"tempo\": \"lambat\" (suasana), \"sedang\", atau \"cepat\" (aksi).\n   - \"dialogs\": 0-3 dialog ringkas (WAJIB <= 12 kata per dialog) dengan \"speaker\", \"text\" (dalam Indonesian), dan \"type\" (\"speech\" | \"thought\" | \"narration\").\n   - \"sfxText\": opsional efek suara singkat.",
+          "prompt": "Ide cerita komik (1 halaman):\nKomik pendek dua panel tentang hujan di halte bus."
+        }
+      ],
+      "error": {
+        "name": "AiApiError",
+        "message": "Koneksi jaringan terputus atau server lokal tidak merespons. Periksa koneksi Anda lalu coba lagi.",
+        "code": "NETWORK_ERROR",
+        "status": 0
+      }
+    },
+    "series_id_valid": {
+      "outcome": "success",
+      "requestCount": 1,
+      "requests": [
+        {
+          "url": "/api/ai/deepinfra-text",
+          "method": "POST",
+          "model": "meta-llama/Meta-Llama-3.1-8B-Instruct-Turbo",
+          "agentId": "penulis_cerita",
+          "expectJson": true,
+          "requiredKeys": [
+            "characters",
+            "episodes"
+          ],
+          "systemInstruction": "Anda adalah mesin agen terpadu (Penulis Cerita, Penjaga Konsistensi, Sutradara, Pengarah Suara, Prompt Engineer) untuk Serial berepisode.\n\nATURAN WAJIB:\n1. Penjaga Konsistensi: buat buku karakter detail HANYA untuk tokoh yang benar-benar ada di naskah pengguna (age, face, hair, outfit, signatureColors, voiceTraits, suggestedVoice) dan daftar lokasi utama (visualDescription Bahasa Inggris ringkas + lighting khusus sumber/nuansa cahaya tanpa mengulang properti ruangan). DILARANG mengarang fakta atau karakter baru di luar naskah.\n2. Sutradara: pecah naskah menjadi episode -> adegan -> shot berdurasi <= 8 detik. Variasikan \"cameraAngle\" antar shot berurutan (Wide establishing shot, Medium shot, Medium close-up, Close-up shot, Over-the-shoulder, Low-angle) sesuai momen. Isi \"cameraMotion\", \"tempo\" (\"lambat\" untuk suasana, \"sedang\", \"cepat\" untuk aksi), dan \"transitionNote\" HANYA saat benar-benar pindah adegan/lokasi/waktu (kosongkan \"\" dalam adegan yang sama).\n3. Penulis Cerita: JANGAN MENGUBAH ISI DIALOG PENGGUNA. Mulai dengan hook kuat. Maksimal 10 kata per shot untuk dialog. Jika > 10 kata, pecah ke beberapa shot berurutan dengan speaker yang sama.\n4. Pengarah Suara: variasikan \"voiceEmotion\", \"voicePace\" (\"lambat\"/\"normal\"/\"cepat\"), dan \"voicePauseCue\" (sebut detik jeda) per shot agar tidak monoton.\n5. Prompt Engineer: tulis \"visualDescription\" visual statis Bahasa Inggris yang padat sesuai gaya \"Cinematic Realism\" dan visual direction \"Hangat pagi hari alami\", tanpa kata pengisi generik (no masterpiece/8k), tanpa menyalin tag gaya/larangan, dan tanpa arahan suara atau gerak kamera di visualDescription.",
+          "prompt": "Analisis naskah serial berikut (9:16, bahasa dialog Indonesian, target teks judul/dialog Indonesian):\n\nNASKAH:\nEPISODE 1: Mochi masuk dapur mencari sarapan. Rina datang membawa ikan segar dan menyapa Mochi."
+        }
+      ],
+      "result": {
+        "title": "Catatan Pagi Mochi",
+        "bible": {
+          "title": "Catatan Pagi Mochi",
+          "location": "Dapur",
+          "characters": [
+            {
+              "id": "char_<uuid-1>",
+              "name": "Mochi",
+              "face": "Wajah kucing oren bermata bulat",
+              "hair": "Bulu oren pendek halus putih",
+              "age": "Kucing muda",
+              "outfit": "Kalung merah kecil",
+              "signatureColors": "Oren, putih",
+              "voiceTraits": "Ceria dan manja"
+            },
+            {
+              "id": "char_<uuid-2>",
+              "name": "Rina",
+              "face": "Wajah ramah tersenyum",
+              "hair": "Rambut hitam sebahu",
+              "age": "Dewasa muda",
+              "outfit": "Sweter krem santai",
+              "signatureColors": "Krem, hitam",
+              "voiceTraits": "Lembut dan hangat"
+            }
+          ],
+          "locations": [
+            {
+              "id": "loc_<uuid-3>",
+              "name": "Dapur",
+              "visualDescription": "Dapur rumah kayu dengan lantai ubin hangat dan meja kayu",
+              "lighting": "Cahaya matahari pagi lembut dari jendela"
+            }
+          ],
+          "sourceTool": "series",
+          "updatedAt": "<timestamp>",
+          "lighting": "Cahaya matahari pagi lembut dari jendela"
+        },
+        "characters": [
+          {
+            "id": "char_<uuid-1>",
+            "name": "Mochi",
+            "age": "Kucing muda",
+            "face": "Wajah kucing oren bermata bulat",
+            "hair": "Bulu oren pendek halus putih",
+            "outfit": "Kalung merah kecil",
+            "signatureColors": "Oren, putih",
+            "voiceTraits": "Ceria dan manja",
+            "suggestedVoice": "Puck"
+          },
+          {
+            "id": "char_<uuid-2>",
+            "name": "Rina",
+            "age": "Dewasa muda",
+            "face": "Wajah ramah tersenyum",
+            "hair": "Rambut hitam sebahu",
+            "outfit": "Sweter krem santai",
+            "signatureColors": "Krem, hitam",
+            "voiceTraits": "Lembut dan hangat",
+            "suggestedVoice": "Kore"
+          }
+        ],
+        "locations": [
+          {
+            "id": "loc_<uuid-3>",
+            "name": "Dapur",
+            "visualDescription": "Dapur rumah kayu dengan lantai ubin hangat dan meja kayu",
+            "lighting": "Cahaya matahari pagi lembut dari jendela"
+          }
+        ],
+        "episodes": [
+          {
+            "title": "Sarapan Pertama",
+            "summary": "",
+            "shots": [
+              {
+                "sceneTitle": "Pagi di Dapur",
+                "locationName": "Dapur",
+                "visualDescription": "Mochi berjalan pelan di lantai ubin dapur menghampiri mangkuk keramik putih",
+                "cameraAngle": "Wide establishing shot",
+                "cameraMotion": "Slow push-in",
+                "tempo": "lambat",
+                "transitionNote": "",
+                "voiceDirection": {
+                  "emotion": "penasaran hangat",
+                  "pace": "lambat",
+                  "pauseCue": "jeda 0.3 detik",
+                  "pitchHint": "hangat turun (-1 st)",
+                  "rateMultiplier": 0.88,
+                  "pauseSec": 0.3
+                },
+                "speaker": "Mochi",
+                "dialogue": "Mangkukku masih kosong nih pagi ini.",
+                "durationSec": 5
+              },
+              {
+                "sceneTitle": "Pagi di Dapur",
+                "locationName": "Dapur",
+                "visualDescription": "Rina tersenyum ramah membawa piring ikan segar sementara Mochi melompat senang",
+                "cameraAngle": "Medium close-up",
+                "cameraMotion": "Gentle tilt",
+                "tempo": "cepat",
+                "transitionNote": "",
+                "voiceDirection": {
+                  "emotion": "ceria antusias",
+                  "pace": "cepat",
+                  "pauseCue": "jeda 0.2 detik",
+                  "pitchHint": "tinggi ekspresif (+2 st)",
+                  "rateMultiplier": 1.18,
+                  "pauseSec": 0.2
+                },
+                "speaker": "Rina",
+                "dialogue": "Ini ikan segar spesial buat kamu, ayo makan sekarang sebelum",
+                "durationSec": 8
+              },
+              {
+                "sceneTitle": "Pagi di Dapur",
+                "locationName": "Dapur",
+                "visualDescription": "Rina tersenyum ramah membawa piring ikan segar sementara Mochi melompat senang, continuing dialogue expression",
+                "cameraAngle": "Medium close-up",
+                "cameraMotion": "Gentle tilt",
+                "tempo": "cepat",
+                "transitionNote": "",
+                "voiceDirection": {
+                  "emotion": "tegas berenergi",
+                  "pace": "cepat",
+                  "pauseCue": "jeda 0.2 detik",
+                  "pitchHint": "naik fokus (+1.5 st)",
+                  "rateMultiplier": 1.14,
+                  "pauseSec": 0.2
+                },
+                "speaker": "Rina",
+                "dialogue": "dingin ya!",
+                "durationSec": 8
+              }
+            ]
+          }
+        ],
+        "criticReport": {
+          "checkedAt": "<timestamp>",
+          "passed": true,
+          "repairedOnce": true,
+          "issues": [],
+          "repairReasons": [
+            "Penulis Cerita & Kritikus memecah 1 dialog > 10 kata menjadi beberapa shot berurutan.",
+            "Sutradara & Kritikus: 1 shot durasi melebihi 8 detik — dijepit ke 8 detik."
+          ],
+          "summary": "Lolos cek Kritikus setelah 2 penyesuaian."
+        },
+        "costSummary": {
+          "images": 6,
+          "tts": 3,
+          "videos": 0,
+          "textCalls": 0,
+          "totalCalls": 9,
+          "score": 9,
+          "label": "Perkiraan 6 gambar + 3 suara · skor biaya 9"
+        }
+      }
+    },
+    "series_en_3d_valid": {
+      "outcome": "success",
+      "requestCount": 1,
+      "requests": [
+        {
+          "url": "/api/ai/deepinfra-text",
+          "method": "POST",
+          "model": "meta-llama/Meta-Llama-3.1-8B-Instruct-Turbo",
+          "agentId": "penulis_cerita",
+          "expectJson": true,
+          "requiredKeys": [
+            "characters",
+            "episodes"
+          ],
+          "systemInstruction": "Anda adalah mesin agen terpadu (Penulis Cerita, Penjaga Konsistensi, Sutradara, Pengarah Suara, Prompt Engineer) untuk Serial berepisode.\n\nBuku Karakter & Lokasi Bersama (rujukan ciri tetap; pencahayaan ditentukan khusus proyek ini):\nJudul: Mochi Bangun\nLokasi tetap: Rumah kayu hangat\nKarakter:\n- Mochi: face=Wajah kucing oren bermata bulat besar, hair=Bulu oren pendek halus dengan bercak putih, age=Kucing muda, outfit=Kalung merah kecil, colors=Oren, putih, coklat muda\n\nATURAN WAJIB:\n1. Penjaga Konsistensi: buat buku karakter detail HANYA untuk tokoh yang benar-benar ada di naskah pengguna (age, face, hair, outfit, signatureColors, voiceTraits, suggestedVoice) dan daftar lokasi utama (visualDescription Bahasa Inggris ringkas + lighting khusus sumber/nuansa cahaya tanpa mengulang properti ruangan). DILARANG mengarang fakta atau karakter baru di luar naskah.\n2. Sutradara: pecah naskah menjadi episode -> adegan -> shot berdurasi <= 8 detik. Variasikan \"cameraAngle\" antar shot berurutan (Wide establishing shot, Medium shot, Medium close-up, Close-up shot, Over-the-shoulder, Low-angle) sesuai momen. Isi \"cameraMotion\", \"tempo\" (\"lambat\" untuk suasana, \"sedang\", \"cepat\" untuk aksi), dan \"transitionNote\" HANYA saat benar-benar pindah adegan/lokasi/waktu (kosongkan \"\" dalam adegan yang sama).\n3. Penulis Cerita: JANGAN MENGUBAH ISI DIALOG PENGGUNA. Mulai dengan hook kuat. Maksimal 10 kata per shot untuk dialog. Jika > 10 kata, pecah ke beberapa shot berurutan dengan speaker yang sama.\n4. Pengarah Suara: variasikan \"voiceEmotion\", \"voicePace\" (\"lambat\"/\"normal\"/\"cepat\"), dan \"voicePauseCue\" (sebut detik jeda) per shot agar tidak monoton.\n5. Prompt Engineer: tulis \"visualDescription\" visual statis Bahasa Inggris yang padat sesuai gaya \"Pixar 3D\", tanpa kata pengisi generik (no masterpiece/8k), tanpa menyalin tag gaya/larangan, dan tanpa arahan suara atau gerak kamera di visualDescription. DILARANG menulis kata \"photorealistic\", \"photorealism\", atau \"realistic photo\".",
+          "prompt": "Analisis naskah serial berikut (16:9, bahasa dialog English, target teks judul/dialog English):\n\nNASKAH:\nMochi the 3D stylized orange cat chases a crumpled paper ball across the sunlit living room."
+        }
+      ],
+      "result": {
+        "title": "Mochi 3D Shorts",
+        "bible": {
+          "title": "Mochi 3D Shorts",
+          "location": "Living Room",
+          "characters": [
+            {
+              "id": "char_<uuid-1>",
+              "name": "Mochi",
+              "face": "Stylized 3D orange cat face with big glossy eyes",
+              "hair": "Short soft orange and white fur",
+              "age": "Young cat",
+              "outfit": "Small red collar",
+              "signatureColors": "Orange, white, light brown",
+              "voiceTraits": "Playful bright tone"
+            }
+          ],
+          "locations": [
+            {
+              "id": "loc_<uuid-2>",
+              "name": "Living Room",
+              "visualDescription": "Cozy sunlit wooden living room",
+              "lighting": "Warm afternoon daylight"
+            }
+          ],
+          "sourceTool": "series",
+          "updatedAt": "<timestamp>",
+          "lighting": "Warm afternoon daylight"
+        },
+        "characters": [
+          {
+            "id": "char_<uuid-1>",
+            "name": "Mochi",
+            "age": "Young cat",
+            "face": "Stylized 3D orange cat face with big glossy eyes",
+            "hair": "Short soft orange and white fur",
+            "outfit": "Small red collar",
+            "signatureColors": "Orange, white, light brown",
+            "voiceTraits": "Playful bright tone",
+            "suggestedVoice": "Kore"
+          }
+        ],
+        "locations": [
+          {
+            "id": "loc_<uuid-2>",
+            "name": "Living Room",
+            "visualDescription": "Cozy sunlit wooden living room",
+            "lighting": "Warm afternoon daylight"
+          }
+        ],
+        "episodes": [
+          {
+            "title": "The Paper Ball",
+            "summary": "",
+            "shots": [
+              {
+                "sceneTitle": "Chase",
+                "locationName": "Living Room",
+                "visualDescription": "Mochi 3D animated cat sprinting playfully after a crumpled paper ball",
+                "cameraAngle": "Low-angle medium shot",
+                "cameraMotion": "Fast tracking",
+                "tempo": "cepat",
+                "transitionNote": "",
+                "voiceDirection": {
+                  "emotion": "playful excited",
+                  "pace": "cepat",
+                  "pauseCue": "0.2s pause",
+                  "pitchHint": "naik fokus (+1.5 st)",
+                  "rateMultiplier": 1.14,
+                  "pauseSec": 0.2
+                },
+                "speaker": "Mochi",
+                "dialogue": "Gotcha, bouncy paper ball!",
+                "durationSec": 4
+              }
+            ]
+          }
+        ],
+        "criticReport": {
+          "checkedAt": "<timestamp>",
+          "passed": true,
+          "repairedOnce": false,
+          "issues": [],
+          "repairReasons": [],
+          "summary": "Lolos cek Kritikus: 1 item lengkap, konsisten, dan siap generate."
+        },
+        "costSummary": {
+          "images": 3,
+          "tts": 1,
+          "videos": 0,
+          "textCalls": 0,
+          "totalCalls": 4,
+          "score": 4,
+          "label": "Perkiraan 3 gambar + 1 suara · skor biaya 4"
+        }
+      }
+    },
+    "series_fetch_fail": {
+      "outcome": "error",
+      "requestCount": 1,
+      "requests": [
+        {
+          "url": "/api/ai/deepinfra-text",
+          "method": "POST",
+          "model": "meta-llama/Meta-Llama-3.1-8B-Instruct-Turbo",
+          "agentId": "penulis_cerita",
+          "expectJson": true,
+          "requiredKeys": [
+            "characters",
+            "episodes"
+          ],
+          "systemInstruction": "Anda adalah mesin agen terpadu (Penulis Cerita, Penjaga Konsistensi, Sutradara, Pengarah Suara, Prompt Engineer) untuk Serial berepisode.\n\nATURAN WAJIB:\n1. Penjaga Konsistensi: buat buku karakter detail HANYA untuk tokoh yang benar-benar ada di naskah pengguna (age, face, hair, outfit, signatureColors, voiceTraits, suggestedVoice) dan daftar lokasi utama (visualDescription Bahasa Inggris ringkas + lighting khusus sumber/nuansa cahaya tanpa mengulang properti ruangan). DILARANG mengarang fakta atau karakter baru di luar naskah.\n2. Sutradara: pecah naskah menjadi episode -> adegan -> shot berdurasi <= 8 detik. Variasikan \"cameraAngle\" antar shot berurutan (Wide establishing shot, Medium shot, Medium close-up, Close-up shot, Over-the-shoulder, Low-angle) sesuai momen. Isi \"cameraMotion\", \"tempo\" (\"lambat\" untuk suasana, \"sedang\", \"cepat\" untuk aksi), dan \"transitionNote\" HANYA saat benar-benar pindah adegan/lokasi/waktu (kosongkan \"\" dalam adegan yang sama).\n3. Penulis Cerita: JANGAN MENGUBAH ISI DIALOG PENGGUNA. Mulai dengan hook kuat. Maksimal 10 kata per shot untuk dialog. Jika > 10 kata, pecah ke beberapa shot berurutan dengan speaker yang sama.\n4. Pengarah Suara: variasikan \"voiceEmotion\", \"voicePace\" (\"lambat\"/\"normal\"/\"cepat\"), dan \"voicePauseCue\" (sebut detik jeda) per shot agar tidak monoton.\n5. Prompt Engineer: tulis \"visualDescription\" visual statis Bahasa Inggris yang padat sesuai gaya \"Cinematic Realism\", tanpa kata pengisi generik (no masterpiece/8k), tanpa menyalin tag gaya/larangan, dan tanpa arahan suara atau gerak kamera di visualDescription.",
+          "prompt": "Analisis naskah serial berikut (16:9, bahasa dialog Indonesian, target teks judul/dialog Indonesian):\n\nNASKAH:\nEPISODE 1: Dua sahabat bertemu di stasiun kereta senja."
+        }
+      ],
+      "error": {
+        "name": "AiApiError",
+        "message": "Series stub server error",
+        "code": "STUB_SERIES_500",
+        "status": 500,
+        "agentId": "penulis_cerita"
+      }
+    }
+  }
+}
