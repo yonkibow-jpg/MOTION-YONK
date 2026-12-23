@@ -966,7 +966,7 @@ app.post("/api/ai/deepinfra-text", async (req: Request, res: Response) => {
       temperature: 0.7,
     };
     if (!isAgentMode && safeModel.startsWith("openai/gpt-oss")) {
-      payload.reasoning_effort = "low";
+      payload.reasoning_effort = "medium";
     }
     if (isAgentMode) {
       if (openAiTools && openAiTools.length > 0) {
